@@ -9,7 +9,7 @@ Team members:
 Shraddha Khanapur - skhanapu@usc.edu
 Abishek Nair - naira@usc.edu
 Tushar Agarwal - agarwalt@usc.edu
-Tony Wu - tozwu@usc.edu
+Tony Wu - tzwu@usc.edu
 
 
 # Paper: SLMQuant: Benchmarking Small Language Model Quantization for Practical Deployment
