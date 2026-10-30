@@ -1,0 +1,26 @@
+[tool.ruff]
+line-length = 88
+indent-width = 4
+
+[tool.ruff.lint]
+select = [
+    "E4",  # Import errors
+    "E7",  # Statement errors
+    "E9",  # Runtime and syntax errors
+    "F",   # Undefined names and unused imports
+    "I",   # Import sorting
+    "B",   # Common bug patterns
+]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+skip-magic-trailing-comma = false
+line-ending = "auto"
+docstring-code-format = true
+
+[tool.mypy]
+strict = true
+pretty = true
+show_error_codes = true
+show_column_numbers = true
