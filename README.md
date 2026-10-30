@@ -1,3 +1,6 @@
+
+
+
 # CSCI-567-Group-Project
 CSCI-567-Project
 
@@ -9,8 +12,18 @@ Tushar Agarwal - agarwalt@usc.edu
 Tony Wu - tozwu@usc.edu
 
 
-Paper: SLMQuant: Benchmarking Small Language Model Quantization for Practical Deployment
+# Paper: SLMQuant: Benchmarking Small Language Model Quantization for Practical Deployment
 The topic in our course this paper relates to is language modeling. This claim this paper makes is that quantization methods (for improved model efficiency) used for Large Language Models (LLMs) are not effective on Small Language Models (SLMs) due to differences in architecture. The paper introduces SLMQuant as a benchmark to evaluate the effectiveness of quantization on SLMs and applies it with three different quantization techniques on two different SLMs.
+
+# How to run
+
+while in the repo top level folder
+```bash
+python -m venv venv
+source venv/bin/activate
+pip install -r requirements.txt
+bash scripts/run.sh
+```
 
 ## Architecture
 
