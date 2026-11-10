@@ -126,3 +126,25 @@ separately.
 Actual model inference, quantization, system sampling, benchmark calculations,
 file validation, loading, and saving still need implementation. The diagram
 describes the intended architecture.
+
+### Model Links
+
+SmolLM-135M: https://huggingface.co/HuggingFaceTB/SmolLM-135M
+
+QWen2.5-0.5B: https://huggingface.co/Qwen/Qwen2.5-0.5B
+
+### Dataset Links
+
+MMLU: https://www.kaggle.com/datasets/peiyuanliu2001/mmlu-dataset
+
+ARC-Easy / ARC-Challenge: https://huggingface.co/datasets/allenai/ai2_arc
+
+PIQA: https://huggingface.co/datasets/ybisk/piqa
+
+HellaSwag: https://deepeval.com/docs/benchmarks-hellaswag
+
+WikiText2: https://huggingface.co/datasets/mindchain/wikitext2
+
+
+
+
