@@ -145,6 +145,23 @@ HellaSwag: https://deepeval.com/docs/benchmarks-hellaswag
 
 WikiText2: https://huggingface.co/datasets/mindchain/wikitext2
 
+### Metrics
+
+Track 1 - Compression Performance
+- Accuracy Scores (MMLU, Arc-c, PIQA, Arc-e, HellSwag datasets)
+- Perplexity Scores (WikiText2 dataset)
+  
+Track 2 - Inference Performance
+- Peak GPU Memory Consumption - use ```torch.cuda.max_memory_allocated()``` after inference
+- Model storage footprint (Memory size of model) - can estimate using parameter count from ```calculate_flops()``` from ```calflops``` (multiply by parameter size)
+- Inference throughput
+  - MACs - use ```calculate_flops()``` from ```calflops``` on the model on some fixed sequence from WikiText2 dataset
+  - Set batch size to 1 and sequence length to 128
+  - Average 100 iterations after 10 warmup runs
+    
+Track 3 - Quantization Consumption
+- Compression time (include calibration and fine tuning parts of quantization)
+- Peak GPU Memory Consumption - use ```torch.cuda.max_memory_allocated()``` after quantization
 
 
 
