@@ -1,2 +1,3 @@
-# This will change later when we actually build it.
-python -m src.pipeline_runner
+#!/usr/bin/env bash
+set -euo pipefail
+python -m src.pipeline_runner "$@"

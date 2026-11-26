@@ -1,1 +1,7 @@
+# Pydantic matches the existing repository. Datasets matches spin311.
 pydantic==2.14.2
+PyYAML==6.0.3
+datasets==2.20.0
+huggingface-hub==0.23.4
+# Datasets 2.20 uses PyExtensionType, removed in newer PyArrow releases.
+pyarrow==20.0.0

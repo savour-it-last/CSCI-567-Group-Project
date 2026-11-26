@@ -1,0 +1,9 @@
+# Recorded from the notebook, not installed by the CPU acquisition image.
+# Python: 3.11. PyTorch wheel index: https://download.pytorch.org/whl/cu130
+torch==2.9.1
+transformers==4.44.2
+accelerate==0.34.2
+datasets==2.20.0
+# The later GPU image must also reproduce the notebook's OmniQuant dtype
+# patches, SpinQuant loader patch, and fast-hadamard-transform source build.
+# SmoothQuant ran in the separate Colab kernel; its exact versions were not saved.

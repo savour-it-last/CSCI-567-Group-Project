@@ -1,0 +1,143 @@
+# FIRST-MODULE CONFIG ONLY: acquisition and experiment input verification.
+# Quantizer settings and execution settings are added with those implementations;
+# this file does not pretend to configure inference that is not implemented yet.
+
+# Local download check: keep all artifacts under the repo's ignored work/data.
+# Both local Python and the Docker bind mount use this same relative layout.
+# Relative roots resolve against THIS YAML file's directory.
+top_level_path: ../work/data
+
+paths:
+  # Shared once across model runs; never copied into experiment results.
+  datasets: datasets
+  full_models: models/full
+
+run:
+  # Changes when switching models. Only this model is downloaded per invocation.
+  model: smollm135m
+
+models:
+  # Paper: the main tables name these first two model sizes.
+  # Our choice: original SmolLM, since the paper also mentions SmolLM2 elsewhere.
+  smollm135m:
+    source: HuggingFaceTB/SmolLM-135M
+    # Exact checkpoint used for this real download check.
+    revision: 1d461723eec654e65efdc40cf49301c89c0c92f4
+    folder: smollm135m
+    # Download the loader's weights/tokenizer files; exclude additional ONNX copies.
+    # Changes if another model needs different checkpoint or tokenizer filenames.
+    allow_patterns: ["*.json", "model*.safetensors", "*.txt", "tokenizer.model", "README.md"]
+#   qwen05b:
+#     source: Qwen/Qwen2.5-0.5B
+#     revision: main
+#     folder: qwen05b
+#     allow_patterns: ["*.json", "model*.safetensors", "*.txt", "tokenizer.model", "README.md"]
+#   # Our extension: a larger checkpoint from the original SmolLM family.
+#   smollm17b:
+#     source: HuggingFaceTB/SmolLM-1.7B
+#     revision: main
+#     folder: smollm17b
+#     allow_patterns: ["*.json", "model*.safetensors", "*.txt", "tokenizer.model", "README.md"]
+
+# Our source choices: the paper names datasets, but does not pin these repositories
+# and revisions. Replace 'main' with actual commits before research runs.
+# data_files is null for Hub datasets; local smoke tests supply JSON files instead.
+datasets:
+#   mmlu:
+#     source: cais/mmlu
+#     subset: all
+#     revision: main
+#     folder: mmlu
+#     data_files: null
+#     trust_remote_code: false
+#   arc_easy:
+#     source: allenai/ai2_arc
+#     subset: ARC-Easy
+#     revision: main
+#     folder: arc_easy
+#     data_files: null
+#     trust_remote_code: false
+#   arc_challenge:
+#     source: allenai/ai2_arc
+#     subset: ARC-Challenge
+#     revision: main
+#     folder: arc_challenge
+#     data_files: null
+#     trust_remote_code: false
+#   piqa:
+#     source: ybisk/piqa
+#     subset: null
+#     revision: main
+#     folder: piqa
+#     data_files: null
+#     # Our choice: permit the dataset loading script required by this source
+#     # with the notebook-era Datasets version. Pin its revision before real runs.
+#     trust_remote_code: true
+#   hellaswag:
+#     source: Rowan/hellaswag
+#     subset: null
+#     revision: main
+#     folder: hellaswag
+#     data_files: null
+#     trust_remote_code: false
+  wikitext2:
+    source: Salesforce/wikitext
+    subset: wikitext-2-raw-v1
+    revision: b08601e04326c79dfdd32d625aee71d232d685c3
+    folder: wikitext2
+    data_files: null
+    trust_remote_code: false
+
+experiments:
+  accuracy:
+    # Paper: these five datasets appear in its accuracy tables.
+    # Our split choices are explicit; validation is used where test labels
+    # are withheld. Keep these choices fixed across model variants.
+    datasets: {}  # Accuracy inputs disabled for this WikiText-only check.
+#       mmlu:
+#         split: test
+#         columns:
+#           question: question
+#           choices: [choices]
+#           answer: answer
+#           choice_labels: null
+#       arc_easy:
+#         split: test
+#         columns:
+#           question: question
+#           # Nested columns: question choices and their A/B/C/... labels.
+#           choices: [choices.text]
+#           answer: answerKey
+#           choice_labels: choices.label
+#       arc_challenge:
+#         split: test
+#         columns:
+#           question: question
+#           choices: [choices.text]
+#           answer: answerKey
+#           choice_labels: choices.label
+#       piqa:
+#         split: validation
+#         columns:
+#           question: goal
+#           # Two separate source columns make up one list of choices.
+#           choices: [sol1, sol2]
+#           answer: label
+#           choice_labels: null
+#       hellaswag:
+#         split: validation
+#         columns:
+#           question: ctx
+#           choices: [endings]
+#           answer: label
+#           choice_labels: null
+  perplexity:
+    # Paper: WikiText2 perplexity. This stage only verifies the text input.
+    dataset: wikitext2
+    split: test
+    text_column: text
+  inference:
+    # Reuse the SAME saved WikiText2 dataset; no second dataset copy.
+    dataset: wikitext2
+    split: test
+    text_column: text

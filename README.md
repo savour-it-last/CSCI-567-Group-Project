@@ -22,7 +22,7 @@ while in the repo top level folder
 python -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
-bash scripts/run.sh
+bash scripts/run.sh --config configs/acquisition.yaml --modules model datasets verify
 ```
 
 ## Architecture
@@ -123,9 +123,9 @@ controller wiring using synthetic results. The dummy experiment currently
 yields results without invoking the model runner; the runner can be exercised
 separately.
 
-Actual model inference, quantization, system sampling, benchmark calculations,
-file validation, loading, and saving still need implementation. The diagram
-describes the intended architecture.
+Actual model inference, quantization, system sampling, and benchmark calculations
+still need implementation. Model downloading, shared dataset loading/saving, and
+input preflight validation are implemented in the acquisition module below.
 
 ### Model Links
 
@@ -165,3 +165,134 @@ Track 3 - Quantization Consumption
 
 
 
+
+
+## Acquisition module
+
+Model and dataset acquisition are separate classes: `ModelDownloader` and
+`DatasetDownloader`. These are new helpers, not subclasses of the experiment
+interfaces. `base.py`, the controller, and the existing factory implementations
+are unchanged. The original `run_dummies()` demo is retained in the pipeline
+runner.
+
+The pipeline runner reads YAML using PyYAML and constructs
+`TopLevelConfig(**yaml_dict)`. It selects one model, checks the destination,
+logs a warning and skips an existing output, or calls the downloader. The dataset
+downloader returns the dataset; the runner saves it once in the shared dataset
+folder. Later experiments load from that folder instead of copying the input.
+There is no backward dependency resolution or catch-and-continue behavior.
+
+The commented `configs/acquisition.yaml` includes the two model sizes named in
+SLMQuant's main tables plus a proposed SmolLM-1.7B extension. It defines all six
+shared datasets and their experiment-specific column mappings. The first module
+configures acquisition and input verification only; execution/quantization config
+will be added alongside those implementations.
+
+### Column mappings
+
+Each accuracy dataset specifies its split and question, choices, answer, and
+optional choice-label columns. Nested names such as `choices.text` are supported.
+PIQA's separate `sol1`/`sol2` fields are also supported. Perplexity and inference
+specify their text column. Preflight verifies one row per configured input; future
+experiment implementations must validate each entry before its model call.
+
+### Commands
+
+```bash
+# Download one selected full model and the shared datasets, then check inputs.
+bash scripts/run.sh --config configs/acquisition.yaml --modules model datasets verify
+
+# Work only with datasets; do not download a model.
+bash scripts/run.sh --config configs/acquisition.yaml --modules datasets verify
+
+# CPU smoke test and static checks, in an isolated environment.
+pip install -r requirement-dev.txt
+bash scripts/smoke_acquisition.sh
+```
+
+The smoke test uses a tiny local dataset and mocks only model transfer. It checks
+local save/load, reuse without another download, column validation, and the CLI.
+It does not download a real model or allocate a GPU. It has passed on macOS under
+Python 3.11, along with Ruff lint/format and strict mypy.
+
+### Docker and notebook compatibility
+
+```bash
+docker build --target development -t slm-acquisition-check .
+docker run --rm slm-acquisition-check
+
+docker build --target acquisition -t slm-acquisition .
+mkdir -p work/data
+docker run --rm -v "$PWD/work/data:/app/work/data" slm-acquisition \
+  --config configs/acquisition.yaml --modules model datasets verify
+```
+
+The acquisition target is CPU-only. Python 3.11 and Datasets 2.20.0 follow the
+notebook's isolated environment; additional acquisition dependency pins are our
+choices. The notebook GPU pins are recorded in
+`environment/notebook-gpu-constraints.txt`. CUDA, Transformers, the Hadamard
+extension, and upstream patches belong to the later quantization image; this
+image does not claim to reproduce that GPU environment. Docker is unavailable
+on the development Mac, so the Docker build and Linux runtime remain unverified.
+The base image and transitive packages are not yet fully locked.
+
+Existence checks deliberately mean destination-folder existence. An interrupted
+partial acquisition can leave a folder that must be removed before retrying.
+The later per-call result-skipping behavior is not implemented in this module.
+
+### Reproduction scope
+
+This project follows SLMQuant's evaluation framework. Where the paper leaves
+implementation details unspecified, we make explicit choices and document them
+in configuration and run metadata. Results reflect our stated setup and are not
+claimed to exactly reproduce the paper's tables. The active download-check config pins the source revisions and enables only
+SmolLM-135M and WikiText2. Other source definitions are commented out.
+
+
+## Docker setup
+
+```bash
+# Detect macOS/Linux and CPU architecture; install Docker if missing.
+bash setup.sh
+
+# Inspect Docker availability without installing anything or running a container.
+bash setup.sh --check
+
+# Safe smoke checks for the setup script; no Docker installation takes place.
+bash scripts/smoke_setup.sh
+```
+
+On macOS, setup installs Docker Desktop from Docker's official installer, opens
+it, and waits for first-run setup. Finish the agreement/setup window yourself.
+Docker Desktop is free for educational use:
+https://docs.docker.com/subscription-billing/desktop-license/
+
+On supported Linux distributions (Ubuntu, Debian, Fedora, CentOS, RHEL), setup
+uses Docker's official development installer and starts Docker Engine. This
+requires administrator access. Existing Docker installations are reused; user
+groups are not modified. If access requires it, the script uses `sudo docker`
+and tells you to use that prefix afterward. Unsupported/managed hosts receive
+an explicit error instead of a guessed installation.
+
+Normal setup verifies Docker with `hello-world`. It does not build the project,
+install Python packages, download datasets/models, or configure GPUs. The setup
+script has passed Bash syntax checks and five fixture-based smoke checks; a real
+Docker installation has not been executed as part of development.
+
+For slow Desktop startup, optional environment variables
+`DOCKER_START_TIMEOUT_SECONDS` and `DOCKER_POLL_INTERVAL_SECONDS` control the wait.
+
+
+### Small real download check
+
+The active acquisition config currently enables only SmolLM-135M and
+WikiText2 (`wikitext-2-raw-v1`). Other models, datasets, and their accuracy
+input mappings are commented out. `allow_patterns` selects the model checkpoint
+and tokenizer files; it avoids downloading additional ONNX model variants.
+Artifacts are stored in the ignored `work/data/` directory.
+
+Real acquisition was verified locally with Python 3.11: SmolLM-135M's
+538,090,408-byte safetensors checkpoint matched the Hub SHA-256, and WikiText2
+saved/loaded all three splits (36,718 train / 3,760 validation / 4,358 test rows).
+An offline rerun warned and skipped both downloads, then passed input preflight.
+No model inference was performed.
