@@ -1,0 +1,10 @@
+.git
+__pycache__
+.mypy_cache
+.ruff_cache
+work
+outputs
+venv
+.venv
+.env
+.DS_Store
