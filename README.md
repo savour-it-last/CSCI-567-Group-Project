@@ -172,10 +172,10 @@ Track 3 - Quantization Consumption
 Model and dataset acquisition are separate classes: `ModelDownloader` and
 `DatasetDownloader`. These are new helpers, not subclasses of the experiment
 interfaces. `base.py`, the controller, and the existing factory implementations
-are unchanged. The original `run_dummies()` demo is retained in the pipeline
-runner.
+are unchanged. The original dummy demo is retained as `DummyPipelineRunner.run()` in
+`src/dummy_pipeline_runner.py`.
 
-The pipeline runner reads YAML using PyYAML and constructs
+`PipelineRunner` reads YAML using PyYAML and constructs
 `TopLevelConfig(**yaml_dict)`. It selects one model, checks the destination,
 logs a warning and skips an existing output, or calls the downloader. The dataset
 downloader returns the dataset; the runner saves it once in the shared dataset
@@ -296,3 +296,27 @@ Real acquisition was verified locally with Python 3.11: SmolLM-135M's
 saved/loaded all three splits (36,718 train / 3,760 validation / 4,358 test rows).
 An offline rerun warned and skipped both downloads, then passed input preflight.
 No model inference was performed.
+
+
+## Python class organization
+
+`PipelineCLI` parses command-line arguments and supplies the two downloader
+instances to `PipelineRunner`. The runner owns acquisition orchestration and
+configuration/dataset file I/O. `AccuracyInputValidator` and `TextInputValidator`
+keep input checks with their experiment-specific configuration. `PathUtils` and
+`RowUtils` in `src/utils.py` provide reusable path and row helpers. There are no
+module-level Python functions; utility methods are static methods, and exceptions
+continue to propagate. No downloader base classes or generic service registry
+were introduced.
+
+Research settings belong in YAML, not fixed values or special cases in Python.
+The research configuration should match the paper wherever its protocol is
+specified. Unspecified choices and deliberately smaller smoke-test settings
+must be identified explicitly; they are not corrections to the paper's method.
+
+
+## Commit messages
+
+Use a specific one-line subject, a blank line, then a brief description of what
+changed and how it was verified. Name the affected components so the history is
+useful when tracing behavior or reverting a change.

@@ -6,16 +6,28 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from src.experiments.multiple_choice import AccuracyColumns, validate_accuracy_input
-from src.pipeline_runner import (
-    download_datasets,
-    download_model,
-    read_config,
-    validate_inputs,
-)
+from src.datasets.dataset_downloader import DatasetDownloader
+from src.experiments.multiple_choice import AccuracyColumns, AccuracyInputValidator
+from src.models.model_downloader import ModelDownloader
+from src.pipeline_runner import PipelineRunner
 
 
 class AcquisitionChecks(unittest.TestCase):
+    def fake_snapshot_download(
+        self,
+        *,
+        repo_id: str,
+        revision: str,
+        local_dir: Path,
+        allow_patterns: list[str],
+    ) -> str:
+        self.assertEqual(repo_id, "synthetic/model")
+        self.assertEqual(revision, "synthetic-revision")
+        self.assertEqual(allow_patterns, ["synthetic.txt"])
+        local_dir.mkdir(parents=True)
+        (local_dir / "synthetic.txt").write_text("synthetic", encoding="utf-8")
+        return str(local_dir)
+
     def test_download_reuse_and_column_mapping(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -76,40 +88,28 @@ experiments:
 """,
                 encoding="utf-8",
             )
-            config = read_config(config_path)
+            config = PipelineRunner.read_config(config_path)
+            runner = PipelineRunner(config, ModelDownloader(), DatasetDownloader())
             self.assertEqual(config.top_level_path, root.resolve())
 
             # Replace only the remote transfer; real local dataset I/O runs below.
-            def fake_snapshot_download(
-                *,
-                repo_id: str,
-                revision: str,
-                local_dir: Path,
-                allow_patterns: list[str],
-            ) -> str:
-                self.assertEqual(repo_id, "synthetic/model")
-                self.assertEqual(revision, "synthetic-revision")
-                self.assertEqual(allow_patterns, ["synthetic.txt"])
-                local_dir.mkdir(parents=True)
-                (local_dir / "synthetic.txt").write_text("synthetic", encoding="utf-8")
-                return str(local_dir)
 
             with patch(
                 "src.models.model_downloader.snapshot_download",
-                side_effect=fake_snapshot_download,
+                side_effect=self.fake_snapshot_download,
             ) as downloader:
-                download_model(config)
+                runner.download_model()
                 with self.assertLogs(level="WARNING"):
-                    download_model(config)
+                    runner.download_model()
                 downloader.assert_called_once()
 
-            download_datasets(config)
-            validate_inputs(config)
+            runner.download_datasets()
+            runner.validate_inputs()
             with patch(
                 "src.datasets.dataset_downloader.load_dataset"
             ) as dataset_downloader:
                 with self.assertLogs(level="WARNING"):
-                    download_datasets(config)
+                    runner.download_datasets()
                 dataset_downloader.assert_not_called()
 
             # Exercise the same CLI used on the node; existing data is reused.
@@ -134,7 +134,7 @@ experiments:
                 "synthetic"
             ].columns.question = "missing_column"
             with self.assertRaisesRegex(ValueError, "missing_column"):
-                validate_inputs(config)
+                runner.validate_inputs()
 
     def test_separate_choices_and_numeric_string_answer(self) -> None:
         columns = AccuracyColumns(
@@ -143,7 +143,7 @@ experiments:
             answer="label",
             choice_labels=None,
         )
-        validate_accuracy_input(
+        AccuracyInputValidator.validate(
             {"goal": "A question", "sol1": "First", "sol2": "Second", "label": "1"},
             columns,
         )
