@@ -2,6 +2,7 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
+from src.benchmarks.accuracy import AccuracyBenchmarkConfig
 from src.datasets.datasets import DatasetConfig
 from src.experiments.experiments import ExperimentsConfig
 
@@ -22,6 +23,13 @@ class RunConfig(BaseModel):
     model: str
 
 
+class BenchmarkConfig(BaseModel):
+    input_path: Path
+    output_path: Path
+    skip_existing_outputs: bool
+    accuracy: AccuracyBenchmarkConfig
+
+
 class TopLevelConfig(BaseModel):
     top_level_path: Path
     paths: PathsConfig
@@ -29,3 +37,4 @@ class TopLevelConfig(BaseModel):
     models: dict[str, ModelConfig]
     datasets: dict[str, DatasetConfig]
     experiments: ExperimentsConfig
+    benchmarks: BenchmarkConfig | None

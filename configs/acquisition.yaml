@@ -141,3 +141,27 @@ experiments:
     dataset: wikitext2
     split: test
     text_column: text
+
+
+# Accuracy benchmarking reads data only: no model/dataset download is required.
+# Input files use the SAME saved-call schema for mocks and actual LLM outputs.
+benchmarks:
+  input_path: results
+  output_path: benchmarks
+  skip_existing_outputs: true
+  accuracy:
+    # List one run or several saved runs, including FP16 when comparing retention.
+    input_files: [accuracy.jsonl]
+    output_file: accuracy.csv
+    # Paper: reports task accuracy; its exact continuation-scoring rule is unclear.
+    # Our explicit choice: report both raw log probability and token normalization.
+    scoring_rules: [sum, per_token]
+    # Our choice: ties select the lowest choice index; can be last or error instead.
+    tie_break: first
+    # Our choice: micro = questions equally weighted; macro = categories equally weighted.
+    # Use source subjects as category for MMLU macro aggregation when required.
+    aggregation: micro
+    # Paper tables express accuracy in percent. Fixed across runs being compared.
+    score_scale: 100
+    # Changes with the baseline run name. null calculates accuracy without comparisons.
+    baseline_variant: fp16

@@ -2,6 +2,7 @@ import logging
 from typing import Any, Generator
 
 from base import BaseBenchmark
+from src.benchmarks.accuracy import AccuracyBenchmark
 
 
 class DummyBenchmark(BaseBenchmark):
@@ -12,7 +13,8 @@ class DummyBenchmark(BaseBenchmark):
             yield {"observation": f"{i}"}
 
 
-benchmark_menu = {
+benchmark_menu: dict[str, BaseBenchmark] = {
     "dummy": DummyBenchmark(),
+    "accuracy": AccuracyBenchmark(),
     # TODO: Add other benchmarks
 }

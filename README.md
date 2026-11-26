@@ -320,3 +320,100 @@ must be identified explicitly; they are not corrections to the paper's method.
 Use a specific one-line subject, a blank line, then a brief description of what
 changed and how it was verified. Name the affected components so the history is
 useful when tracing behavior or reverting a change.
+
+
+## Accuracy benchmarking from saved data
+
+Accuracy is the first implemented benchmark. The production `AccuracyBenchmark`
+implements the existing `BaseBenchmark` generator interface and is registered in
+`benchmark_menu`. It has no file I/O, model loading, or network operations. The
+same calculator handles mock records in local tests and saved scores from actual
+experiments. No separate dummy calculator exists. Perplexity, performance, and
+SLMQuant composite scores are not implemented in this change.
+
+```bash
+# Local fixture-based test, using the real calculator and CLI.
+bash scripts/smoke_accuracy.sh
+
+# Score saved output files selected by the benchmarks section of the SAME YAML.
+bash scripts/run.sh --config configs/acquisition.yaml --modules accuracy
+```
+
+`benchmarks.input_path` and `benchmarks.output_path` resolve under the configured
+`top_level_path`. Input files are JSONL; output_file selects CSV or JSONL by its
+extension. The pipeline runner reads/writes files, while the benchmark only
+calculates. Existing outputs warn and skip when `skip_existing_outputs` is true;
+otherwise they raise. One TopLevelConfig is loaded from the single YAML for all selected stages.
+Only the requested stage runs. Benchmark-only execution
+imports no Torch, Transformers, Hugging Face Hub, or Datasets SDKs.
+
+### Saved accuracy-call contract
+
+Each line is one scored choice call with these fields:
+
+- `model`, `variant`, `dataset`, `split`, and `protocol_id` identify comparable runs.
+- `call_id` identifies a call within that run; `entry_id` links choices of a question.
+- `category` identifies the subject/group for macro accuracy; use an explicit
+  common category such as `all` for datasets without categories.
+- `choice_index`, `choice_count`, and `reference_choice` use zero-based indices.
+- `log_probability_sum` is the finite summed log probability of the continuation.
+- `scored_tokens` counts its continuation tokens, not the prompt tokens.
+
+Actual experiments must emit this same schema; the committed
+`tests/fixtures/accuracy.jsonl` is synthetic input data, not a scientific result.
+Extra measurement fields can coexist with the benchmark's required fields.
+
+### Configurable scoring choices
+
+`sum` selects the choice with the largest summed log probability. `per_token`
+divides that score by its own scored-token count before selection. `tie_break`
+selects the lowest index (`first`), highest index (`last`), or raises (`error`).
+`micro` gives questions equal weight. `macro` gives categories equal weight after
+computing accuracy within each category. `score_scale` controls reported units;
+100 gives percentages. Raw accuracy and retention remain fractions.
+
+When `baseline_variant` is set, retention is variant accuracy / baseline accuracy
+for the same model, dataset, split, protocol, and scoring rule. Baseline rows have
+blank/null retention. Baseline and variant must contain matching entry IDs,
+reference answers, choice counts, and categories. A zero baseline makes retention
+undefined and raises; set baseline_variant to null to calculate unpaired accuracy.
+Incomplete choices, duplicate calls, inconsistent question metadata, invalid
+indices, and invalid scores/token counts also raise rather than being repaired.
+
+The paper reports task accuracy but does not fully specify continuation scoring,
+tie-breaking, or subject aggregation. These choices remain explicit in YAML;
+this module does not silently substitute an interpretation of its composite score.
+For meaningful comparisons, protocol_id must identify the actual evaluation setup
+(prompt/few-shot choices, tokenization, truncation, and other relevant settings).
+
+
+To inspect a sample CSV locally, copy only the synthetic saved-call fixture and
+invoke the production accuracy stage:
+
+```bash
+mkdir -p work/data/results
+cp tests/fixtures/accuracy.jsonl work/data/results/accuracy.jsonl
+bash scripts/run.sh --config configs/acquisition.yaml --modules accuracy
+# Output: work/data/benchmarks/accuracy.csv
+```
+
+For these synthetic records, FP16 accuracy is 100% under both rules. The other
+variant scores 50% with summed log probabilities and 100% with token normalization.
+This deliberately exercises the scoring choice; it is not a model-quality claim.
+
+
+### Remaining paper benchmark checklist
+
+Implement and test these incrementally, with one focused experiment commit at a
+time (accuracy is the current change):
+
+- [x] Accuracy calculations shared by MMLU, ARC-Easy, ARC-Challenge, PIQA, and
+  HellaSwag. Each task still needs its actual saved experiment outputs.
+- [ ] WikiText2 perplexity.
+- [ ] Inference throughput/timing, peak GPU memory, model storage, and MAC reports.
+- [ ] Quantization time and peak GPU memory reports.
+- [ ] SLMQ_perf, SLMQ_infer, and SLMQ_quant aggregate scores, with explicit
+  configuration/documentation for any ambiguous formula interpretation.
+
+A completed calculator is not evidence that the corresponding model experiment
+has been run. Mock fixtures validate calculations only.

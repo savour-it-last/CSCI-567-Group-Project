@@ -1,16 +1,26 @@
+from __future__ import annotations
+
 import argparse
+import csv
+import json
 import logging
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import yaml
-from datasets import Dataset, DatasetDict, load_from_disk
 
-from src.datasets.dataset_downloader import DatasetDownloader
+from base import BaseBenchmark
+from src.benchmarks.accuracy import AccuracyInput, AccuracyRecord
 from src.experiments.multiple_choice import AccuracyInputValidator
 from src.experiments.text import TextInputValidator
 from src.models.config import TopLevelConfig
-from src.models.model_downloader import ModelDownloader
 from src.utils import PathUtils, RowUtils
+
+if TYPE_CHECKING:
+    from datasets import Dataset
+
+    from src.datasets.dataset_downloader import DatasetDownloader
+    from src.models.model_downloader import ModelDownloader
 
 
 class PipelineRunner:
@@ -73,6 +83,8 @@ class PipelineRunner:
             downloaded.save_to_disk(str(destination))
 
     def load_split(self, name: str, split: str) -> Dataset:
+        from datasets import Dataset, DatasetDict, load_from_disk
+
         dataset = self.config.datasets[name]
         path = PathUtils.resolve(
             self.config.top_level_path, self.config.paths.datasets / dataset.folder
@@ -110,6 +122,57 @@ class PipelineRunner:
             self.validate_inputs()
 
 
+class BenchmarkPipelineRunner:
+    """Read saved data, invoke the production benchmark, and write its results."""
+
+    def __init__(self, config: TopLevelConfig, benchmark: BaseBenchmark) -> None:
+        self.config = config
+        self.benchmark = benchmark
+
+    def run_accuracy(self) -> None:
+        stage = self.config.benchmarks
+        if stage is None:
+            raise ValueError(
+                "Accuracy benchmarking requires the benchmarks config section"
+            )
+        config = stage.accuracy
+        source = PathUtils.resolve(self.config.top_level_path, stage.input_path)
+        destination = PathUtils.resolve(
+            self.config.top_level_path, stage.output_path / config.output_file
+        )
+        if destination.exists():
+            if not stage.skip_existing_outputs:
+                raise FileExistsError(destination)
+            logging.warning(
+                "Benchmark output already exists; skipping: %s", destination
+            )
+            return
+        if destination.suffix not in {".csv", ".jsonl"}:
+            raise ValueError("Benchmark output_file must end in .csv or .jsonl")
+        if not config.input_files:
+            raise ValueError("Accuracy requires input_files")
+
+        records: list[AccuracyRecord] = []
+        for filename in config.input_files:
+            with PathUtils.resolve(source, filename).open(encoding="utf-8") as stream:
+                for line in stream:
+                    if line.strip():
+                        records.append(AccuracyRecord.model_validate_json(line))
+        rows = list(self.benchmark.run(AccuracyInput(config=config, records=records)))
+        if not rows:
+            raise ValueError("Accuracy benchmark returned no results")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        # Exclusive creation also prevents accidental overwrite between checks.
+        with destination.open("x", encoding="utf-8", newline="") as stream:
+            if destination.suffix == ".csv":
+                writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+                writer.writeheader()
+                writer.writerows(rows)
+            else:
+                for row in rows:
+                    stream.write(json.dumps(row, allow_nan=False) + "\n")
+
+
 class PipelineCLI:
     """Translate command-line selections into one pipeline invocation."""
 
@@ -119,13 +182,26 @@ class PipelineCLI:
         parser.add_argument(
             "--modules",
             nargs="+",
-            choices=["model", "datasets", "verify"],
+            choices=["model", "datasets", "verify", "accuracy"],
             required=True,
         )
         arguments = parser.parse_args()
         config = PipelineRunner.read_config(arguments.config)
-        runner = PipelineRunner(config, ModelDownloader(), DatasetDownloader())
-        runner.run(arguments.modules)
+        if any(
+            module in arguments.modules for module in ("model", "datasets", "verify")
+        ):
+            from src.datasets.dataset_downloader import DatasetDownloader
+            from src.models.model_downloader import ModelDownloader
+
+            runner = PipelineRunner(config, ModelDownloader(), DatasetDownloader())
+            runner.run(arguments.modules)
+        if "accuracy" in arguments.modules:
+            from src.factories.benchmarks import benchmark_menu
+
+            benchmark_runner = BenchmarkPipelineRunner(
+                config, benchmark_menu["accuracy"]
+            )
+            benchmark_runner.run_accuracy()
 
 
 if __name__ == "__main__":
