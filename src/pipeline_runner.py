@@ -100,8 +100,13 @@ class PipelineRunner:
             return
         self.model_downloader.download(model, destination)
 
+    def dataset_names(self) -> list[str]:
+        selected = self.config.run.datasets
+        return list(self.config.datasets) if selected is None else selected
+
     def download_datasets(self) -> None:
-        for dataset in self.config.datasets.values():
+        for name in self.dataset_names():
+            dataset = self.config.datasets[name]
             destination = PathUtils.resolve(
                 self.config.top_level_path, self.config.paths.datasets / dataset.folder
             )
@@ -142,6 +147,8 @@ class PipelineRunner:
     def validate_inputs(self) -> None:
         # Preflight checks one row. Experiments must validate each row before a call.
         for name, accuracy_input in self.config.experiments.accuracy.datasets.items():
+            if name not in self.dataset_names():
+                continue
             dataset = self.load_split(name, accuracy_input.split)
             AccuracyInputValidator.validate(
                 RowUtils.first(dataset), accuracy_input.columns
@@ -151,6 +158,8 @@ class PipelineRunner:
             self.config.experiments.perplexity,
             self.config.experiments.inference,
         ):
+            if text_input.dataset not in self.dataset_names():
+                continue
             dataset = self.load_split(text_input.dataset, text_input.split)
             TextInputValidator.validate(RowUtils.first(dataset), text_input)
 

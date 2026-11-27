@@ -213,6 +213,17 @@ class AccuracyExperimentChecks(unittest.TestCase):
             self.run_pipeline(finished, load=True)
         self.assertEqual(finished.calls, [])
 
+    def test_arc_challenge_uses_selected_dataset_and_same_call_contract(self) -> None:
+        DatasetDict({"test": Dataset.from_list(self.rows)}).save_to_disk(
+            str(self.root / "datasets/arc_challenge")
+        )
+        self.job.dataset = "arc_challenge"
+        self.run_pipeline(ScoringFixture(self.path))
+        rows = self.saved()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual({row["dataset"] for row in rows}, {"arc_challenge"})
+        self.assertEqual(rows[0]["context"], "Question: Which is liquid?\nAnswer:")
+
     def test_omitted_limit_means_all_pending_and_zero_is_invalid(self) -> None:
         fields = self.job.model_dump()
         fields.pop("record_limit")

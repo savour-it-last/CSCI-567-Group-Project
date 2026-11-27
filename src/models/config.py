@@ -48,6 +48,7 @@ PipelineModule = Literal[
 class RunConfig(BaseModel):
     model: str
     modules: list[PipelineModule] | None = None
+    datasets: list[str] | None = None
 
 
 class BenchmarkConfig(BaseModel):

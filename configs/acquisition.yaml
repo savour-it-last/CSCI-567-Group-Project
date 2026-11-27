@@ -17,6 +17,9 @@ run:
   # Run ONLY these stages when --modules is omitted. CLI --modules overrides this.
   # Select [experiment_perplexity] to score saved text/model inputs independently.
   modules: [experiment_accuracy]
+  # Acquisition/verify only: choose needed shared datasets; null means all definitions.
+  # This does not trigger another experiment. Add arc_challenge to download it.
+  datasets: [arc_easy, wikitext2]
 
 # Shared by SmolLM and Qwen HF checkpoints; model architecture comes from config.json.
 model_loading:
@@ -90,13 +93,13 @@ datasets:
 #     folder: arc_easy
 #     data_files: null
 #     trust_remote_code: false
-#   arc_challenge:
-#     source: allenai/ai2_arc
-#     subset: ARC-Challenge
-#     revision: main
-#     folder: arc_challenge
-#     data_files: null
-#     trust_remote_code: false
+  arc_challenge:
+    source: allenai/ai2_arc
+    subset: ARC-Challenge
+    revision: 210d026faf9955653af8916fad021475a3f00453
+    folder: arc_challenge
+    data_files: null
+    trust_remote_code: false
 #   piqa:
 #     source: ybisk/piqa
 #     subset: null
@@ -128,6 +131,16 @@ experiments:
     # are withheld. Keep these choices fixed across model variants.
     datasets:
       arc_easy:
+        split: test
+        columns:
+          question: question
+          choices: [choices.text]
+          answer: answerKey
+          choice_labels: choices.label
+          entry_id: id
+          category: null
+      # Same upstream ARC prompt/scoring adapter; only source config differs.
+      arc_challenge:
         split: test
         columns:
           question: question

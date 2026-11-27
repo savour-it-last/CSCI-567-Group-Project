@@ -224,6 +224,17 @@ accuracy evaluation remain unverified. Local validation uses mocked devices and 
 tiny CPU model; it does not establish paper or node performance. Perplexity,
 inference, and quantization experiments are not added in this commit.
 
+### ARC-Challenge selection
+
+ARC-Easy and ARC-Challenge share the same upstream question/choice format. Both
+source definitions are pinned in the YAML. To run only ARC-Challenge, set
+`experiments.accuracy.execution.dataset: arc_challenge`, choose a new `protocol_id`
+and `output_file`, and select `run.modules: [experiment_accuracy]`. For acquisition
+first, set `run.datasets: [arc_challenge]` and include the `datasets` stage explicitly.
+`run.datasets` controls acquisition and preflight verification only; null means
+all dataset definitions and an empty list means none. Each experiment still reads
+its own configured saved dataset. No other accuracy task runs implicitly.
+
 ## Second experiment: WikiText2 perplexity
 
 `experiment_perplexity` reads the configured text column from the original saved

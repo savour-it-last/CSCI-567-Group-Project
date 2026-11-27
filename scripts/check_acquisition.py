@@ -138,6 +138,21 @@ experiments:
             with self.assertRaisesRegex(ValueError, "missing_column"):
                 runner.validate_inputs()
 
+    def test_dataset_selection_does_not_download_other_definitions(self) -> None:
+        config = PipelineRunner.read_config(
+            Path(__file__).resolve().parents[1] / "configs/acquisition.yaml"
+        )
+        config.run.datasets = []
+        with patch("src.datasets.dataset_downloader.load_dataset") as download:
+            runner = PipelineRunner(config, ModelDownloader(), DatasetDownloader())
+            runner.download_datasets()
+            runner.validate_inputs()
+            download.assert_not_called()
+        config.run.datasets = ["arc_challenge"]
+        self.assertEqual(runner.dataset_names(), ["arc_challenge"])
+        config.run.datasets = None
+        self.assertEqual(set(runner.dataset_names()), set(config.datasets))
+
     def test_separate_choices_and_numeric_string_answer(self) -> None:
         columns = AccuracyColumns(
             question="goal",
