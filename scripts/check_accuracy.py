@@ -216,6 +216,7 @@ class AccuracyChecks(unittest.TestCase):
                 inference=None,
                 quantization_cost=None,
                 slmq_perf=None,
+                slmq_infer=None,
             )
             assert stage.accuracy is not None
             pipeline_config = PipelineRunner.read_config(

@@ -467,7 +467,8 @@ time:
   Actual quantization and observation remain future execution work.
 - [x] SLMQ_perf from saved accuracy and optional perplexity summaries, with explicit
   formula and metric-selection interpretation.
-- [ ] SLMQ_infer aggregate score.
+- [x] SLMQ_infer from saved inference summaries, with explicit TPS/inverse-MAC
+  interpretation and cohort aggregation settings.
 - [ ] SLMQ_quant aggregate score.
 
 A completed calculator is not evidence that the corresponding model experiment
@@ -633,8 +634,8 @@ Calflops 'model size' represents. We save artifact bytes and parameter count
 separately and do not infer one from the other. MACs must come from the actual
 profiler; changing quantization bits does not make this calculator invent a
 smaller operation count. The CSV schema and explicit measurement conventions are
-our interface, not a recovered author implementation. The SLMQ_infer composite
-and actual GPU measurement are separate future modules.
+our interface, not a recovered author implementation. SLMQ_infer now reads these
+saved summaries as described below; actual GPU measurement remains future work.
 
 
 ### Quantization-cost benchmarking from saved observations
@@ -761,3 +762,89 @@ save the baseline name, formula choice, whether PPL was included, and its log-ba
 and aggregation settings. The small CSV fixtures are synthetic and separate from
 the displayed-paper-row arithmetic test. Environment observation remains future
 experiment implementation work; nothing in this calculator implements it.
+
+
+### SLMQ_infer from saved inference summaries
+
+This is a **data-only calculator**. It reads numbers saved by the inference
+benchmark and performs divisions and aggregation. It does not query GPU memory,
+inspect model files, profile MACs, collect observations, time inference, or load a
+model. Actual observation will be implemented with experiments later. All file
+reads and writes remain in the pipeline runner.
+
+Run `bash scripts/smoke_slmq_infer.sh` on the local Mac. The smoke test uses mock
+CSV data and the same production calculator/CLI used for actual results:
+
+```bash
+# Calculate only from an existing inference summary CSV:
+bash scripts/run.sh --config configs/acquisition.yaml --modules slmq_infer
+# Explicitly run both DATA calculators when saved per-call measurements exist:
+bash scripts/run.sh --config configs/acquisition.yaml --modules inference slmq_infer
+```
+
+The supplied `benchmarks.slmq_infer.input_files` reopens
+`../benchmarks/inference.csv` relative to `benchmarks.input_path`. There is no
+in-memory result handoff or automatic execution of a missing producer. Every
+input column is mapped under `columns`; these are `InferenceResult` CSV fields.
+`model_size` maps to `model_storage_bytes` in the example. Mapping it instead to
+`model_parameters` requires changing `params.model_size_measure` to
+`parameter_count` so the result records the actual interpretation.
+
+Each nonbaseline row is paired with the same model/dataset/split/protocol's
+baseline. The arithmetic reads ONLY these saved measurements:
+
+| Ratio | Calculation |
+| --- | --- |
+| Memory | Baseline peak GPU memory / variant peak GPU memory. |
+| Size | Baseline model size / variant model size. |
+| TPS | Variant tokens/s / baseline tokens/s. |
+| Inverse MACs | Baseline MACs per call / variant MACs per call. |
+
+All numeric inputs must be positive and finite. Missing baselines, duplicate
+summaries, or different paired shapes, warm-up counts, measured counts, token
+counts, or throughput-aggregation settings raise. Shared protocol IDs must also
+identify compatible hardware/software, timing scope, memory counters, profiler
+conventions, and storage scope; summary numbers alone cannot verify that metadata.
+
+Everything affecting selection or the chosen formula lives in YAML:
+
+- `models` and `datasets` (dataset -> expected split) specify the cohort.
+  The example selects one model on WikiText2; add the second paper model or larger
+  checkpoint name when supplying those saved summaries.
+- `baseline_variant` selects FP16 by name; `score_scale` is 100 in the example.
+- `aggregation_scope: per_model` follows the table's per-model presentation;
+  `all_models` pools selected model/dataset pairs and leaves output `model` blank.
+- `cohort_aggregation: mean_ratios_then_rms` averages each of the three selected
+  component ratios over pairs, then takes their RMS, following Equation 2's
+  displayed ordering. `rms_all_ratios` instead takes RMS over all individual
+  ratios. These differ when cohort ratios vary.
+- `efficiency_measure` selects `tokens_per_second` or `inverse_macs`; both
+  component means are always saved, regardless of which enters the score.
+- `require_complete_cohort` requires every selected model/dataset per variant and
+  protocol. With false, available pairs may be summarized with actual/expected
+  counts and `complete_cohort` metadata.
+- `require_complete_inputs` rejects source summaries marked as partial. With
+  false, partial sources may be used, still requiring matching paired counts;
+  `all_inputs_complete` records whether every paired source was complete.
+
+**Paper interpretation callout:** [Equation 2 and Table 3](https://arxiv.org/html/2511.13023v1#S3.SS2)
+specify TPS in the equation but publish MACs instead of TPS in the table. Using
+inverse MACs in the efficiency term reproduces several displayed scores to their
+reported precision: for example, the SmolLM SmoothQuant W8A8 row gives 285.3.
+This numerical agreement is an inference, not proof of the authors' code. The
+example YAML explicitly selects `inverse_macs` for that table interpretation;
+it is an operation-count proxy and must not be called measured throughput.
+Choose `tokens_per_second` for the metric defined in the equation. Tests check
+both and use placeholder TPS only in the displayed-table arithmetic checks.
+The paper's prose also discusses averaging models/datasets while its table shows
+per-model scores; scope and averaging order are therefore explicit choices.
+
+The score is RMS over memory, size, and the selected efficiency component,
+multiplied by `score_scale`; the number of components is part of this named
+formula. Scores can exceed 100 and are never clipped. Outputs save the chosen
+formula/scope/size interpretation, paired counts and completeness, all component
+means, and raw/scaled scores. Source CSVs remain available for further analysis.
+The synthetic fixture has memory/size/inverse-MAC ratios of 2 and a TPS ratio of
+3: the proxy score is 200, while the measured-TPS reading gives about 238.05.
+These are mock inputs, not measured model results. The remaining composite is
+SLMQ_quant; model execution and observation are outside this branch's scope.

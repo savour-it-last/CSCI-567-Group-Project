@@ -336,3 +336,54 @@ benchmarks:
         log_base: log_base
         aggregation: aggregation
         perplexity: perplexity
+  slmq_infer:
+    # Reopen the inference benchmark's output CSV. Paths are relative to
+    # benchmarks.input_path, so this points from results/ to benchmarks/.
+    input_files: [../benchmarks/inference.csv]
+    output_file: slmq_infer.csv
+    columns:
+      # Every source column comes from YAML; these match InferenceResult headers.
+      model: model
+      variant: variant
+      dataset: dataset
+      split: split
+      protocol_id: protocol_id
+      batch_size: batch_size
+      sequence_length: sequence_length
+      warmup_iterations: warmup_iterations
+      measured_iterations: measured_iterations
+      processed_tokens: processed_tokens
+      throughput_aggregation: throughput_aggregation
+      complete_run: complete_run
+      peak_gpu_memory_bytes: peak_gpu_memory_bytes
+      # Change BOTH this mapping and params.model_size_measure to use parameters.
+      model_size: model_storage_bytes
+      tokens_per_second: tokens_per_second
+      macs_per_call: macs_per_call
+    params:
+      baseline_variant: fp16
+      # Changes with selected models. Add qwen05b for the paper's second model;
+      # add the larger checkpoint name when those saved results are available.
+      models: [smollm135m]
+      # This is what they used for inference: WikiText2. Keep fixed in comparisons.
+      datasets:
+        wikitext2: test
+      # Require every selected model/dataset for each variant/protocol cohort.
+      require_complete_cohort: true
+      # false permits flagged partial input summaries, with paired counts matching.
+      require_complete_inputs: true
+      # Table 3 reports per-model scores; the prose describes averaging models.
+      # Use all_models for a pooled score, keeping protocol IDs separate.
+      aggregation_scope: per_model
+      # Literal Eq. 2 ordering: mean each ratio over the cohort, then RMS metrics.
+      # rms_all_ratios instead squares each pair's ratios before cohort averaging.
+      cohort_aggregation: mean_ratios_then_rms
+      # INFERENCE from Table 3: inverse MAC ratios reproduce displayed scores.
+      # This is a proxy, NOT measured throughput. Set tokens_per_second for the
+      # TPS measure actually described in Eq. 2. Both ratios are always reported.
+      efficiency_measure: inverse_macs
+      # OUR explicit storage meaning. Their Calflops 'model size' is ambiguous.
+      # parameter_count labels a deliberately changed model_size column mapping.
+      model_size_measure: storage_bytes
+      # They scale composite scores by 100; keep fixed across compared runs.
+      score_scale: 100

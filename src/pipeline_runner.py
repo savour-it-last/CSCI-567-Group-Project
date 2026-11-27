@@ -17,6 +17,7 @@ from src.benchmarks.quantization_cost import (
     QuantizationCostInput,
     QuantizationCostRecord,
 )
+from src.benchmarks.slmq_infer import InferenceScoreInput, InferenceScoreRecord
 from src.benchmarks.slmq_perf import (
     PerformanceInput,
     PerformancePerplexityRecord,
@@ -284,6 +285,23 @@ class BenchmarkPipelineRunner:
         )
         self._write_results(destination, rows)
 
+    def run_slmq_infer(self) -> None:
+        stage = self.config.benchmarks
+        if stage is None or stage.slmq_infer is None:
+            raise ValueError("SLMQ_infer requires benchmarks.slmq_infer")
+        config = stage.slmq_infer
+        destination = self._output_path(config.output_file)
+        if destination is None:
+            return
+        records = [
+            InferenceScoreRecord.model_validate(row)
+            for row in self._read_rows(config.input_files, config.columns.model_dump())
+        ]
+        rows = list(
+            self.benchmark.run(InferenceScoreInput(config=config, records=records))
+        )
+        self._write_results(destination, rows)
+
 
 class PipelineCLI:
     """Translate command-line selections into one pipeline invocation."""
@@ -303,6 +321,7 @@ class PipelineCLI:
                 "inference",
                 "quantization_cost",
                 "slmq_perf",
+                "slmq_infer",
             ],
             required=True,
         )
@@ -351,6 +370,13 @@ class PipelineCLI:
                 config, benchmark_menu["slmq_perf"]
             )
             benchmark_runner.run_slmq_perf()
+        if "slmq_infer" in arguments.modules:
+            from src.factories.benchmarks import benchmark_menu
+
+            benchmark_runner = BenchmarkPipelineRunner(
+                config, benchmark_menu["slmq_infer"]
+            )
+            benchmark_runner.run_slmq_infer()
 
 
 if __name__ == "__main__":
