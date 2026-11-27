@@ -61,6 +61,53 @@ are our explicit choices because the paper does not specify them. Loading sets
 evaluation mode and performs no forward pass, generation, quantization, or
 observation. Observation will be mandatory when experiments are implemented.
 
+### Model-loading dependencies and real smoke check
+
+Local validation loaded the pinned SmolLM-135M offline on CPU as FP16
+(134,515,008 parameters; tokenizer vocabulary 49,152), through both the real
+smoke check and production CLI. A tiny random Qwen2 fixture passed the same
+loader; the actual Qwen2.5-0.5B weights were not downloaded. No forward pass or
+generation was run, and temporary checkpoint/download caches were removed.
+
+Install `environment/requirements-model-loading.txt` in a separate Python 3.11
+environment. Torch 2.9.1, Transformers 4.44.2, and Accelerate 0.34.2 match the
+notebook's spin311 stack. Benchmark/acquisition-only environments remain free of
+Torch. Software versions live in requirement files and Docker, not runtime YAML.
+The paper specifies FP16 and its model families, not this exact software stack.
+
+```bash
+pip install -r environment/requirements-model-loading.txt
+# Download explicitly if necessary; the loader itself does not download:
+bash scripts/run.sh --config configs/acquisition.yaml --modules model
+# Inspect loaded device/dtype, evaluation mode, parameter count, and tokenizer:
+bash scripts/smoke_model_loading.sh --real --config configs/acquisition.yaml
+```
+
+The same smoke script works on the node after changing the YAML device to
+`cuda:0`. It performs no forward pass or generation. The local Mac CPU check
+verifies loading only; CUDA kernels and method checkpoints still require their
+own node tests. A full fine-tuned HF export, if ever needed, uses the same loader;
+adapter-only and method-specific quantized artifacts do not.
+
+The optional Docker target installs that stack, defaulting to CPU wheels:
+
+```bash
+docker build --target model_loading -t csci567-model-loading .
+# CUDA 13.0 wheels matching the notebook; compatible host driver/toolkit required:
+docker build --target model_loading \
+  --build-arg TORCH_INDEX_URL=https://download.pytorch.org/whl/cu130 \
+  -t csci567-model-loading-cuda .
+```
+
+It inherits the pipeline CLI entry point. Mount the configured saved models and
+config, then pass `--config ... --modules load`. The real check is also available
+by overriding the entry point with `--entrypoint python` and passing
+`-m scripts.check_model_loading_real --config ...`. These images support plain
+checkpoint loading; they do not include the notebook's method repositories,
+Hadamard build, or quantizer patches. The development image still runs the full
+mock/benchmark suite without installing Torch. Docker image builds and CUDA
+loading remain unverified on this Mac, where Docker/CUDA are unavailable.
+
 ## Architecture
 
 The following diagram translates the Excalidraw architecture into Mermaid.
