@@ -23,6 +23,7 @@ from src.benchmarks.slmq_perf import (
     PerformancePerplexityRecord,
     PerformanceRecord,
 )
+from src.benchmarks.slmq_quant import QuantizationScoreInput, QuantizationScoreRecord
 from src.experiments.multiple_choice import AccuracyInputValidator
 from src.experiments.text import TextInputValidator
 from src.models.config import TopLevelConfig
@@ -302,6 +303,23 @@ class BenchmarkPipelineRunner:
         )
         self._write_results(destination, rows)
 
+    def run_slmq_quant(self) -> None:
+        stage = self.config.benchmarks
+        if stage is None or stage.slmq_quant is None:
+            raise ValueError("SLMQ_quant requires benchmarks.slmq_quant")
+        config = stage.slmq_quant
+        destination = self._output_path(config.output_file)
+        if destination is None:
+            return
+        records = [
+            QuantizationScoreRecord.model_validate(row)
+            for row in self._read_rows(config.input_files, config.columns.model_dump())
+        ]
+        rows = list(
+            self.benchmark.run(QuantizationScoreInput(config=config, records=records))
+        )
+        self._write_results(destination, rows)
+
 
 class PipelineCLI:
     """Translate command-line selections into one pipeline invocation."""
@@ -322,6 +340,7 @@ class PipelineCLI:
                 "quantization_cost",
                 "slmq_perf",
                 "slmq_infer",
+                "slmq_quant",
             ],
             required=True,
         )
@@ -377,6 +396,13 @@ class PipelineCLI:
                 config, benchmark_menu["slmq_infer"]
             )
             benchmark_runner.run_slmq_infer()
+        if "slmq_quant" in arguments.modules:
+            from src.factories.benchmarks import benchmark_menu
+
+            benchmark_runner = BenchmarkPipelineRunner(
+                config, benchmark_menu["slmq_quant"]
+            )
+            benchmark_runner.run_slmq_quant()
 
 
 if __name__ == "__main__":

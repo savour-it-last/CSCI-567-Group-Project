@@ -469,7 +469,8 @@ time:
   formula and metric-selection interpretation.
 - [x] SLMQ_infer from saved inference summaries, with explicit TPS/inverse-MAC
   interpretation and cohort aggregation settings.
-- [ ] SLMQ_quant aggregate score.
+- [x] SLMQ_quant from saved cost summaries, with explicit reference cohorts,
+  normalization scope, and aggregation settings.
 
 A completed calculator is not evidence that the corresponding model experiment
 has been run. Mock fixtures validate calculations only.
@@ -692,8 +693,8 @@ counter before measurement. Raw observer samples should remain available,
 linked to their call identity, beyond the summary fields this calculator reads.
 The paper does not identify the exact memory counter or every timing boundary;
 our eventual producer conventions must be explicit. This benchmark only consumes
-saved data, using pipeline-runner file I/O. Actual model execution and the
-SLMQ_quant composite are separate work.
+saved data, using pipeline-runner file I/O. The SLMQ_quant composite is implemented
+below; actual model execution remains future work.
 
 
 ### SLMQ_perf from saved accuracy and perplexity summaries
@@ -846,5 +847,86 @@ formula/scope/size interpretation, paired counts and completeness, all component
 means, and raw/scaled scores. Source CSVs remain available for further analysis.
 The synthetic fixture has memory/size/inverse-MAC ratios of 2 and a TPS ratio of
 3: the proxy score is 200, while the measured-TPS reading gives about 238.05.
-These are mock inputs, not measured model results. The remaining composite is
-SLMQ_quant; model execution and observation are outside this branch's scope.
+These are mock inputs, not measured model results. SLMQ_quant is implemented
+below; model execution and observation are outside this branch's scope.
+
+
+### SLMQ_quant from saved quantization-cost summaries
+
+Run `bash scripts/smoke_slmq_quant.sh` locally. This calculator only divides and
+aggregates saved CSV values. It does not quantize models, start an observer,
+query a GPU, read checkpoints, or perform calibration. File I/O belongs to the
+pipeline runner, and observations will be implemented with experiments later.
+
+```bash
+# Read the existing quantization-cost summary:
+bash scripts/run.sh --config configs/acquisition.yaml --modules slmq_quant
+# Or explicitly run BOTH data calculators with saved invocation costs available:
+bash scripts/run.sh --config configs/acquisition.yaml --modules quantization_cost slmq_quant
+```
+
+In the same YAML, `benchmarks.slmq_quant.input_files` points at the cost
+calculator's saved output (`../benchmarks/quantization_cost.csv`, relative to
+`benchmarks.input_path`). Its `columns` maps every read field: run identity,
+repetition count, completeness, time aggregation, quantization seconds, and peak
+GPU memory bytes. There is no in-memory handoff or missing-stage backtracking.
+
+[Equation 3](https://arxiv.org/html/2511.13023v1#S3.SS3) uses two ratios:
+`maximum_quantization_time / method_time` and
+`maximum_quantization_memory / method_memory`. The maxima are taken independently
+and can come from different methods. No FP16 cost or baseline is fabricated.
+Both time and memory must be positive and finite; zero denominators are rejected.
+The main YAML explicitly supplies every comparison/formula choice:
+
+- `models`, `datasets` (dataset -> calibration split), and `variants` define the
+  comparison set. The example selects three W8A8 methods for one model on
+  WikiText2 train. The paper identifies WikiText2 calibration but not that split;
+  train is our explicit selection. Add the other paper model or the larger model
+  only when supplying their saved results.
+- `normalization_scope: per_model_dataset` finds maxima over selected methods
+  separately for each model/dataset/protocol. `global` instead finds maxima over
+  all selected models/datasets/methods, still separately for each protocol.
+- `aggregation_scope: per_model` reports each model separately. `all_models`
+  pools selected model/dataset cases and leaves output `model` blank.
+- `cohort_aggregation: mean_ratios_then_rms` averages each ratio over cases and
+  takes RMS over time and memory. `rms_all_ratios` instead takes RMS over every
+  case's individual ratios. `score_scale` is 100 in the example.
+- `require_complete_cohort` requires every selected model/dataset/variant for
+  each protocol. With false, only supplied summaries determine the reference
+  maxima; outputs are marked incomplete if the selected comparison set is missing.
+- `require_complete_inputs` rejects cost summaries marked as partial. With
+  false, partial summaries may contribute, and `all_inputs_complete` records
+  whether all selected inputs for that protocol were complete.
+
+Changing the selected methods or accepting partial data can change ALL normalized
+scores. Keep the comparison set fixed across reported comparisons; do not compare
+a partial cohort's score as if it used the full references. Output records include
+cohort completeness, actual/expected model-dataset case counts, expected method
+count, minimum/maximum observed reference-method counts, reference time/memory
+ranges, mean component ratios, formula choices, and raw/scaled scores. The
+reference ranges have one value for the common single-model/single-dataset case.
+
+Duplicate summaries, unconfigured model/dataset/variant names, wrong calibration
+splits, and inconsistent repetition counts or time aggregation within a reference
+pool or output cohort raise. Different protocol IDs never share reference maxima.
+Use a shared suite-level protocol for compatible methods, identifying hardware,
+software, calibration/optimization settings, timing boundaries, and memory-counter
+conventions. Those are provenance requirements, not measurements made here.
+
+**Paper interpretation callout:** the Equation 3 explanation describes per-model/
+dataset maxima, then also refers to global extrema and averaging over models.
+The example explicitly chooses per-model/dataset normalization and per-model
+reporting, consistent with the interpretation of Table 4; global normalization
+and pooled reporting remain configurable. Several displayed rows agree with this
+arithmetic to the reported precision, but not all values can be recovered exactly
+from the published inputs. For example, the displayed SmolLM SmoothQuant values
+give about 549.49 under this calculation, whereas the table reports 549.4. The
+tests preserve this difference rather than adjusting the formula to force a match.
+This is an explicit interpretation, not verified author code or model reproduction.
+
+The synthetic fixture uses times 10/20/40 seconds and peaks 400/200/100 bytes.
+References are 40 seconds and 400 bytes, yielding time/memory ratios (4,1), (2,2),
+and (1,4). These mock values test the calculation without hardware measurements.
+All seven benchmark calculators now have local smoke scripts. Their completion
+means saved data can be analyzed; actual experiments, quantization, environment
+observation, and the GPU execution environment remain later work.

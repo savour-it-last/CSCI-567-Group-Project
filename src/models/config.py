@@ -8,6 +8,7 @@ from src.benchmarks.perplexity import PerplexityBenchmarkConfig
 from src.benchmarks.quantization_cost import QuantizationCostBenchmarkConfig
 from src.benchmarks.slmq_infer import InferenceScoreConfig
 from src.benchmarks.slmq_perf import PerformanceBenchmarkConfig
+from src.benchmarks.slmq_quant import QuantizationScoreConfig
 from src.datasets.datasets import DatasetConfig
 from src.experiments.experiments import ExperimentsConfig
 
@@ -38,6 +39,7 @@ class BenchmarkConfig(BaseModel):
     quantization_cost: QuantizationCostBenchmarkConfig | None
     slmq_perf: PerformanceBenchmarkConfig | None
     slmq_infer: InferenceScoreConfig | None
+    slmq_quant: QuantizationScoreConfig | None
 
 
 class TopLevelConfig(BaseModel):

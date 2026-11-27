@@ -387,3 +387,42 @@ benchmarks:
       model_size_measure: storage_bytes
       # They scale composite scores by 100; keep fixed across compared runs.
       score_scale: 100
+  slmq_quant:
+    # Read the cost calculator's SAVED summary; no quantization/GPU work here.
+    # Paths resolve relative to benchmarks.input_path, as in the other composites.
+    input_files: [../benchmarks/quantization_cost.csv]
+    output_file: slmq_quant.csv
+    columns:
+      # Every source field comes from YAML; these match QuantizationCostResult.
+      model: model
+      variant: variant
+      dataset: dataset
+      split: split
+      protocol_id: protocol_id
+      repetitions: repetitions
+      complete_run: complete_run
+      time_aggregation: time_aggregation
+      quantization_seconds: quantization_seconds
+      peak_gpu_memory_bytes: peak_gpu_memory_bytes
+    params:
+      # Changes with the supplied saved models. Add qwen05b or the larger model
+      # only when including their summaries in input_files.
+      models: [smollm135m]
+      datasets:
+        # WikiText2 is their calibration data; this split is our explicit choice.
+        wikitext2: train
+      # THESE methods determine the maxima. Keep this comparison set fixed;
+      # changing it changes every normalized score. No FP16 cost is invented.
+      variants: [smoothquant_w8a8, omniquant_w8a8, spinquant_w8a8]
+      require_complete_cohort: true
+      require_complete_inputs: true
+      # Eq. 3 describes maxima for each model/dataset; its prose also says global.
+      # This choice agrees with the Table 4 interpretation. global instead takes
+      # maxima over ALL selected models/datasets, keeping protocol IDs separate.
+      normalization_scope: per_model_dataset
+      # Table 4 shows per-model scores. all_models pools the selected model cases.
+      aggregation_scope: per_model
+      # Displayed Eq. 3: mean ratios over cases, then RMS over time and memory.
+      # rms_all_ratios is available to test the other averaging order.
+      cohort_aggregation: mean_ratios_then_rms
+      score_scale: 100

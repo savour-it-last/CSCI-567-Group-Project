@@ -1,0 +1,4 @@
+model,variant,dataset,split,protocol_id,repetitions,complete_run,time_aggregation,quantization_seconds,peak_gpu_memory_bytes
+smollm135m,smoothquant_w8a8,wikitext2,train,synthetic_quantization_v1,1,true,mean,10,400
+smollm135m,omniquant_w8a8,wikitext2,train,synthetic_quantization_v1,1,true,mean,20,200
+smollm135m,spinquant_w8a8,wikitext2,train,synthetic_quantization_v1,1,true,mean,40,100
