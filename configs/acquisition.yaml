@@ -100,15 +100,14 @@ datasets:
     folder: arc_challenge
     data_files: null
     trust_remote_code: false
-#   piqa:
-#     source: ybisk/piqa
-#     subset: null
-#     revision: main
-#     folder: piqa
-#     data_files: null
-#     # Our choice: permit the dataset loading script required by this source
-#     # with the notebook-era Datasets version. Pin its revision before real runs.
-#     trust_remote_code: true
+  piqa:
+    source: ybisk/piqa
+    subset: null
+    revision: 2e8ac2dffd59bac8c3c6714948f4c551a0848bb0
+    folder: piqa
+    data_files: null
+    # The pinned original source uses a loading script with Datasets 2.20.0.
+    trust_remote_code: true
 #   hellaswag:
 #     source: Rowan/hellaswag
 #     subset: null
@@ -148,6 +147,15 @@ experiments:
           answer: answerKey
           choice_labels: choices.label
           entry_id: id
+          category: null
+      piqa:
+        split: validation
+        columns:
+          question: goal
+          choices: [sol1, sol2]
+          answer: label
+          choice_labels: null
+          entry_id: null
           category: null
     execution:
       dataset: arc_easy

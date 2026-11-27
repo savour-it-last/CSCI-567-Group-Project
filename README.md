@@ -235,6 +235,17 @@ first, set `run.datasets: [arc_challenge]` and include the `datasets` stage expl
 all dataset definitions and an empty list means none. Each experiment still reads
 its own configured saved dataset. No other accuracy task runs implicitly.
 
+### PIQA selection
+
+PIQA uses the same upstream `Question: {goal}\nAnswer:` prompt and scores the
+text of `sol1` and `sol2`, each prefixed by a space. The YAML maps those two source
+columns and the numeric `label`, using the labeled validation split. Select
+`execution.dataset: piqa`, a distinct protocol/output, and `run.datasets: [piqa]`
+when downloading. The pinned original Hub source requires its loading script
+(`trust_remote_code: true`) with the notebook-era Datasets version. Without a
+source ID column, stable source ordinals identify questions. Dataset/prompt
+settings must match across compared model variants.
+
 ## Second experiment: WikiText2 perplexity
 
 `experiment_perplexity` reads the configured text column from the original saved

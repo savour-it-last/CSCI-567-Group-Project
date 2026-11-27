@@ -224,6 +224,28 @@ class AccuracyExperimentChecks(unittest.TestCase):
         self.assertEqual({row["dataset"] for row in rows}, {"arc_challenge"})
         self.assertEqual(rows[0]["context"], "Question: Which is liquid?\nAnswer:")
 
+    def test_piqa_two_source_columns_and_numeric_reference(self) -> None:
+        rows = [
+            {
+                "goal": "Keep a drink cold",
+                "sol1": "Use ice",
+                "sol2": "Use a heater",
+                "label": 0,
+            }
+        ]
+        DatasetDict({"validation": Dataset.from_list(rows)}).save_to_disk(
+            str(self.root / "datasets/piqa")
+        )
+        self.job.dataset = "piqa"
+        self.run_pipeline(ScoringFixture(self.path))
+        saved = self.saved()
+        self.assertEqual(len(saved), 2)
+        self.assertEqual(saved[0]["context"], "Question: Keep a drink cold\nAnswer:")
+        self.assertEqual(saved[0]["continuation"], " Use ice")
+        self.assertEqual(saved[1]["continuation"], " Use a heater")
+        self.assertEqual(saved[0]["entry_id"], "0")
+        self.assertEqual(saved[0]["reference_choice"], "0")
+
     def test_omitted_limit_means_all_pending_and_zero_is_invalid(self) -> None:
         fields = self.job.model_dump()
         fields.pop("record_limit")
