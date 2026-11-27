@@ -958,7 +958,12 @@ class QuantizationCostPipelineRunner:
             )
             return
         texts: list[str] = []
-        for raw in dataset:
+        calibration_rows = (
+            dataset.shuffle(seed=settings.calibration_shuffle_seed, keep_in_memory=True)
+            if settings.calibration_shuffle_seed is not None
+            else dataset
+        )
+        for raw in calibration_rows:
             if (
                 settings.calibration_record_limit is not None
                 and len(texts) >= settings.calibration_record_limit

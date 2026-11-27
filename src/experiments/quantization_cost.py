@@ -29,6 +29,7 @@ class QuantizationCostExecutionConfig(BaseModel):
     calibration_record_limit: PositiveInt | None
     drop_blank_text: bool
     minimum_text_characters: NonNegativeInt = 0
+    calibration_shuffle_seed: NonNegativeInt | None = None
     observer: ObservationSettings
     output_columns: QuantizationCostInputColumns
 

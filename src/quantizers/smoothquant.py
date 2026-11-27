@@ -9,9 +9,11 @@ from src.models.base import LoadedModel, ModelBundle
 
 
 class SmoothQuantSettings(BaseModel):
-    # Upstream W8A8Linear implements exactly eight bits; other widths must raise.
-    weight_bits: Literal[8]
+    # Paper section 4.1: symmetric W8A8 and W4A8.
+    weight_bits: Literal[4, 8]
     activation_bits: Literal[8]
+    weight_symmetric: Literal[True]
+    activation_symmetric: Literal[True]
     weight_quantization: Literal["per_channel", "per_tensor"]
     activation_quantization: Literal["per_token", "per_tensor"]
     quantize_bmm_input: bool
@@ -23,7 +25,7 @@ class SmoothQuantSettings(BaseModel):
 class SmoothQuantSource:
     # Build-time pins; runtime YAML never installs or patches packages.
     REVISION = "c61476d728e42ae0d8a35e7e78494edcac3237b5"
-    PATCH = "qwen2_dispatch_v1"
+    PATCH = "qwen2_w4a8_v2"
 
     @classmethod
     def validate(cls) -> None:
@@ -62,7 +64,7 @@ class ActivationScaleCollector:
 
 
 class SmoothQuantizer:
-    """Notebook smoothing and upstream fake W8A8; mutates a fresh full model."""
+    """Upstream smoothing and symmetric W4A8/W8A8 accuracy evaluation."""
 
     def __init__(self, settings: SmoothQuantSettings) -> None:
         self.settings = settings
@@ -96,6 +98,7 @@ class SmoothQuantizer:
             weight_quant=self.settings.weight_quantization,
             act_quant=self.settings.activation_quantization,
             quantize_bmm_input=self.settings.quantize_bmm_input,
+            weight_bits=self.settings.weight_bits,
         )
         converted = tuple(
             name
@@ -104,6 +107,14 @@ class SmoothQuantizer:
         )
         if set(converted) != set(expected):
             raise ValueError("SmoothQuant did not replace every decoder linear layer")
+        if any(
+            layer.weight_bits != self.settings.weight_bits
+            for layer in quantized.modules()
+            if isinstance(layer, fake.W8A8Linear)
+        ):
+            raise ValueError(
+                "SmoothQuant weight width differs from the requested setting"
+            )
         # Upstream creates temporary CPU buffers; normalize placement before use.
         quantized.to(device=bundle.device).eval()
         return SmoothQuantResult(

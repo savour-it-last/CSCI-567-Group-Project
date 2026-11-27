@@ -42,7 +42,7 @@ class SmoothQuantChecks(unittest.TestCase):
 
     def test_widths_and_numeric_settings_are_validated(self) -> None:
         for field, value in (
-            ("weight_bits", 4),
+            ("weight_bits", 2),
             ("activation_bits", 16),
             ("alpha", float("nan")),
             ("alpha", 1.1),
@@ -55,7 +55,7 @@ class SmoothQuantChecks(unittest.TestCase):
 
     def test_one_calibration_config_and_recipe_changes_affect_resume(self) -> None:
         runner = SmoothQuantPipelineRunner(self.config)
-        self.assertEqual(runner.calibration.samples, 16)
+        self.assertEqual(runner.calibration.samples, 512)
         assert self.config.model_loading is not None
         full = ModelLoadingPipelineRunner.signature(self.config)
         self.config.model_loading.quantized_path = Path("quantized")
@@ -219,7 +219,7 @@ class SmoothQuantChecks(unittest.TestCase):
         request = QuantizationRequest(
             repetition=0,
             artifact_path=self.root / "artifact",
-            calibration_texts=["water " * 12] * 16,
+            calibration_texts=["water " * 12] * runner.calibration.samples,
         )
         result = SmoothQuantResult(bundle, ("model.layers.0.q_proj",))
         with (

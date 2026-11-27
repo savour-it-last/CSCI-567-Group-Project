@@ -67,6 +67,7 @@ class QuantizationExperimentChecks(unittest.TestCase):
         self.job.repetitions = 2
         self.job.calibration_record_limit = 2
         self.job.minimum_text_characters = 0
+        self.job.calibration_shuffle_seed = None
         self.path = self.root / self.job.output_file
         self.backend = MeasuredQuantizerFixture(self.path)
         self.bundle = ModelBundle(
@@ -200,3 +201,13 @@ class QuantizationExperimentChecks(unittest.TestCase):
         )
         self.assertFalse(self.path.exists())
         self.assertFalse((self.root / "models").exists())
+
+    def test_configured_shuffle_and_changed_sampling_protocol(self) -> None:
+        self.job.calibration_shuffle_seed = 42
+        self.run_pipeline()
+        self.assertEqual(
+            self.backend.requests[0].calibration_texts, ["third", "second"]
+        )
+        self.job.calibration_shuffle_seed = 43
+        with self.assertRaisesRegex(ValueError, "settings or dataset differ"):
+            self.run_pipeline()

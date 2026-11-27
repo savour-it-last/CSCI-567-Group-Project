@@ -1,0 +1,151 @@
+--- a/smoothquant/smooth.py
++++ b/smoothquant/smooth.py
+@@ -1,6 +1,7 @@
+ import torch
+ import torch.nn as nn
+
++from transformers.models.qwen2.modeling_qwen2 import Qwen2DecoderLayer, Qwen2RMSNorm
+ from transformers.models.opt.modeling_opt import OPTDecoderLayer
+ from transformers.models.bloom.modeling_bloom import BloomBlock
+ from transformers.models.llama.modeling_llama import LlamaDecoderLayer, LlamaRMSNorm
+@@ -49,7 +50,7 @@
+ def smooth_ln_fcs_llama_like(ln, fcs, act_scales, alpha=0.5):
+     if not isinstance(fcs, list):
+         fcs = [fcs]
+-    assert isinstance(ln, (LlamaRMSNorm, MistralRMSNorm, MixtralRMSNorm))
++    assert isinstance(ln, (LlamaRMSNorm, MistralRMSNorm, MixtralRMSNorm, Qwen2RMSNorm))
+     for fc in fcs:
+         assert isinstance(fc, nn.Linear)
+         assert ln.weight.numel() == fc.in_features == act_scales.numel()
+@@ -123,7 +124,7 @@
+                 )
+                 smooth_ln_fcs(attn_ln, qkv, qkv_input_scales, alpha)
+                 smooth_ln_fcs(ffn_ln, fc1, fc1_input_scales, alpha)
+-        elif isinstance(module, (LlamaDecoderLayer, MistralDecoderLayer)):
++        elif isinstance(module, (LlamaDecoderLayer, MistralDecoderLayer, Qwen2DecoderLayer)):
+             attn_ln = module.input_layernorm  # attention forward norm
+             qkv = [
+                 module.self_attn.q_proj,
+--- a/smoothquant/fake_quant.py
++++ b/smoothquant/fake_quant.py
+@@ -109,7 +109,7 @@
+
+     @staticmethod
+     def from_float(
+-        module, weight_quant="per_channel", act_quant="per_token", quantize_output=False
++        module, weight_quant="per_channel", act_quant="per_token", quantize_output=False, weight_bits=8
+     ):
+         assert isinstance(module, torch.nn.Linear)
+         new_module = W8A8Linear(
+@@ -121,14 +121,15 @@
+         )
+         if weight_quant == "per_channel":
+             new_module.weight = quantize_weight_per_channel_absmax(
+-                module.weight, n_bits=8
++                module.weight, n_bits=weight_bits
+             )  # use 8-bit integer for weight
+         elif weight_quant == "per_tensor":
+             new_module.weight = quantize_weight_per_tensor_absmax(
+-                module.weight, n_bits=8
++                module.weight, n_bits=weight_bits
+             )
+         else:
+             raise ValueError(f"Invalid weight_quant: {weight_quant}")
++        new_module.weight_bits = weight_bits
+         new_module.weight_quant_name = weight_quant
+         if module.bias is not None:
+             new_module.bias = module.bias
+@@ -181,8 +182,9 @@
+
+
+ def quantize_llama_like(
+-    model, weight_quant="per_channel", act_quant="per_token", quantize_bmm_input=False
+-):
++    model, weight_quant="per_channel", act_quant="per_token", quantize_bmm_input=False, weight_bits=8
++):
++    from transformers.models.qwen2.modeling_qwen2 import Qwen2Attention, Qwen2MLP
+     from transformers.models.llama.modeling_llama import (
+         LlamaAttention,
+         LlamaMLP,
+@@ -194,38 +196,41 @@
+     )
+
+     for name, m in model.model.named_modules():
+-        if isinstance(m, (LlamaMLP, MistralMLP)):
++        if isinstance(m, (LlamaMLP, MistralMLP, Qwen2MLP)):
+             m.gate_proj = W8A8Linear.from_float(
+-                m.gate_proj, weight_quant=weight_quant, act_quant=act_quant
++                m.gate_proj, weight_quant=weight_quant, act_quant=act_quant, weight_bits=weight_bits
+             )
+             m.up_proj = W8A8Linear.from_float(
+-                m.up_proj, weight_quant=weight_quant, act_quant=act_quant
++                m.up_proj, weight_quant=weight_quant, act_quant=act_quant, weight_bits=weight_bits
+             )
+             m.down_proj = W8A8Linear.from_float(
+-                m.down_proj, weight_quant=weight_quant, act_quant=act_quant
+-            )
+-        elif isinstance(m, (LlamaAttention, MistralAttention)):
++                m.down_proj, weight_quant=weight_quant, act_quant=act_quant, weight_bits=weight_bits
++            )
++        elif isinstance(m, (LlamaAttention, MistralAttention, Qwen2Attention)):
+             # Her we simulate quantizing BMM inputs by quantizing the output of q_proj, k_proj, v_proj
+             m.q_proj = W8A8Linear.from_float(
+                 m.q_proj,
+                 weight_quant=weight_quant,
++                weight_bits=weight_bits,
+                 act_quant=act_quant,
+                 quantize_output=quantize_bmm_input,
+             )
+             m.k_proj = W8A8Linear.from_float(
+                 m.k_proj,
+                 weight_quant=weight_quant,
++                weight_bits=weight_bits,
+                 act_quant=act_quant,
+                 quantize_output=quantize_bmm_input,
+             )
+             m.v_proj = W8A8Linear.from_float(
+                 m.v_proj,
+                 weight_quant=weight_quant,
++                weight_bits=weight_bits,
+                 act_quant=act_quant,
+                 quantize_output=quantize_bmm_input,
+             )
+             m.o_proj = W8A8Linear.from_float(
+-                m.o_proj, weight_quant=weight_quant, act_quant=act_quant
++                m.o_proj, weight_quant=weight_quant, act_quant=act_quant, weight_bits=weight_bits
+             )
+     return model
+
+@@ -311,14 +316,19 @@
+
+
+ def quantize_model(
+-    model, weight_quant="per_channel", act_quant="per_token", quantize_bmm_input=False
++    model, weight_quant="per_channel", act_quant="per_token", quantize_bmm_input=False, weight_bits=8
+ ):
+     from transformers.models.opt.modeling_opt import OPTPreTrainedModel
++    from transformers.models.qwen2.modeling_qwen2 import Qwen2PreTrainedModel
+     from transformers.models.llama.modeling_llama import LlamaPreTrainedModel
+     from transformers.models.mistral.modeling_mistral import MistralPreTrainedModel
+     from transformers.models.mixtral.modeling_mixtral import MixtralPreTrainedModel
+     from transformers.models.falcon.modeling_falcon import FalconPreTrainedModel
+
++    if weight_bits not in (4, 8):
++        raise ValueError("Only W4A8 and W8A8 are supported")
++    if weight_bits != 8 and not isinstance(model, (LlamaPreTrainedModel, MistralPreTrainedModel, Qwen2PreTrainedModel)):
++        raise ValueError("W4A8 extension supports Llama-like models only")
+     if isinstance(model, OPTPreTrainedModel):
+         return quantize_opt(
+             model,
+@@ -326,9 +336,10 @@
+             act_quant=act_quant,
+             quantize_bmm_input=quantize_bmm_input,
+         )
+-    elif isinstance(model, (LlamaPreTrainedModel, MistralPreTrainedModel)):
++    elif isinstance(model, (LlamaPreTrainedModel, MistralPreTrainedModel, Qwen2PreTrainedModel)):
+         return quantize_llama_like(
+             model,
++            weight_bits=weight_bits,
+             weight_quant=weight_quant,
+             act_quant=act_quant,
+             quantize_bmm_input=quantize_bmm_input,

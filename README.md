@@ -1493,7 +1493,7 @@ References are 40 seconds and 400 bytes, yielding time/memory ratios (4,1), (2,2
 and (1,4). These mock values test the calculation without hardware measurements.
 All seven benchmark calculators now have local smoke scripts. Their completion
 means saved data can be analyzed. Accuracy, perplexity, inference, and boundary
-observation are now implemented separately. SmoothQuant fake-W8A8 is implemented;
+observation are now implemented separately. SmoothQuant W8A8/W4A8 accuracy evaluation is implemented;
 OmniQuant/SpinQuant and NVIDIA/container validation remain future work.
 
 ## Shared quantization environment
@@ -1538,15 +1538,18 @@ CPU Torch, so they do not validate this Linux/CUDA image.
 
 SmoothQuant source is pinned to
 [`c61476d`](https://github.com/mit-han-lab/smoothquant/tree/c61476d728e42ae0d8a35e7e78494edcac3237b5).
-Our versioned `environment/patches/smoothquant_qwen2.patch` adds Qwen2 decoder,
-RMSNorm, attention and MLP classes to the existing Llama-like dispatch. It does not
-change the smoothing formula or quantization functions. This is our compatibility
+Our versioned `environment/patches/smoothquant_compat.patch` adds Qwen2 decoder,
+RMSNorm, attention and MLP classes to the existing Llama-like dispatch. It also
+passes the selected 4/8-bit weight width into the existing symmetric absmax
+quantization functions; eight-bit activation rounding stays unchanged. This
+extension is needed because the pinned upstream dispatcher hardcodes W8A8. This is our compatibility
 extension, not upstream Qwen support or a reported paper implementation. Runtime
 checks require the pinned, patched build and reject unsupported architectures or
 conversion that leaves decoder linear layers unconverted.
 
 The notebook uses upstream `smoothquant.fake_quant`: rounded/dequantized floating
-weights and runtime activation rounding. **This is simulated W8A8, not packed
+weights and runtime activation rounding. **This evaluates W8A8/W4A8 quantization
+error in floating point, not packed
 INT8 storage or accelerated INT8 kernels.** Saved byte counts and measured
 latency/memory describe this simulation, serialization format and selected float
 dtype; they do not establish INT8 compression or acceleration. The original full
@@ -1562,12 +1565,19 @@ Keep the one YAML as the source of runtime settings:
   `checkpoint_path` raises instead of guessing a different checkpoint.
 - `quantization.settings` holds widths, quantization granularities, BMM-input
   quantization, alpha, tokenizer special-token behavior and max calibration length.
-  Calibration source/split/column, count, minimum stripped characters, observer
+  Calibration source/split/column, count, shuffle seed, minimum characters, observer
   and cost-output paths live once in `experiments.quantization_cost`.
-- The configured 16 WikiText2 training rows, minimum 32 characters, alpha 0.5 and
-  length 128 reproduce our notebook smoke recipe, not a claim about the paper's
-  complete calibration protocol. Eight-bit widths are the only implemented
-  widths; unsupported values raise.
+- Paper section 4.1 specifies W8A8 and W4A8 with symmetric weights and
+  activations. Select `weight_bits: 8` or `4`; the activation width is eight and
+  both symmetry flags must be true. Use distinct variants/artifact/output paths
+  for each setting. Unsupported widths or symmetry choices raise.
+- The paper names WikiText2 but omits calibration count, length, seed and alpha.
+  We use the pinned upstream [calibration defaults](https://github.com/mit-han-lab/smoothquant/blob/c61476d728e42ae0d8a35e7e78494edcac3237b5/smoothquant/calibration.py):
+  512 rows, length 512, shuffle seed 42, and alpha 0.5 from `ppl_eval.py`.
+  Selecting WikiText2 train and excluding blank rows are explicit data choices;
+  no additional minimum-length filter is imposed. These are disclosed fallbacks,
+  not recovered author settings. The old 16-row/length-128 defaults were notebook
+  smoke settings, not the research recipe.
 - When switching from baseline to simulation, set each selected experiment's
   `variant` and fresh output paths explicitly. Change model-specific artifact and
   result paths when changing `run.model`. Keep the comparison protocol fixed.
@@ -1597,6 +1607,9 @@ python -m scripts.check_smoothquant_real --config /path/to/config.yaml
 
 The configured check uses temporary artifact/results, one pending question/window/
 measurement per invocation, and the same production CLI and benchmark modules.
+It uses two calibration records of at most 32 tokens by default;
+`--calibration-samples` and `--calibration-length` change those diagnostic limits
+without changing the production YAML defaults.
 It cleans temporary outputs while retaining source checkpoints/datasets. The tiny
 check additionally compares saved/restored tensors and logits with an in-memory
 reference, then hides the full checkpoint before fresh-process experiment runs.
@@ -1605,7 +1618,7 @@ Use the configured check with `device: cuda:0` to validate the target GPU. The
 OmniQuant/SpinQuant, their patches and extensions will join this common image in
 separate method commits; no alternative Python/CUDA environment will be added.
 
-Validation for this method: all 121 SDK-free tests, Ruff lint/format, strict mypy
+Validation for this method: all 122 SDK-free tests, Ruff lint/format, strict mypy
 and shell syntax passed. Real seeded Llama/Qwen2 tests passed reference tensor/
 logit comparisons, explicit and automatic creation, native reuse, and fresh
 restoration with the baseline/calibration folders hidden. Pinned pretrained
@@ -1615,3 +1628,45 @@ Temporary quantized checkpoints/results were removed; source downloads were
 retained. These are smoke checks, not paper results. The shared Docker build,
 CUDA execution/telemetry, MPS quantization, larger models and full research runs
 remain untested. OmniQuant/SpinQuant remain unimplemented.
+
+### Notebook audit before the next method
+
+Do not infer integer deployment from successful notebook generation. Its OmniQuant
+runner reloads an HF model and applies SmoothQuant fake-W8A8 wrappers, which does
+not faithfully restore OmniQuant's own quantization operators. Its ordinary
+SpinQuant PTQ path also uses simulated quantization. These paths need independent
+method validation; neither is an automatic replacement for real W8A8 execution.
+
+The inspected [OmniQuant packed path](https://github.com/OpenGVLab/OmniQuant/blob/feffe8ea87d80f7bb57b6e25e7cff9dc950fcc14/quantize/omniquant.py)
+requires 2/3/4-bit weights and at least 16-bit activations. The documented
+[SpinQuant deployment path](https://github.com/facebookresearch/SpinQuant/tree/8f47aa3f00e8662caf1a484153920a07e5281c3a#3-export-to-executorch)
+uses ExecuTorch W4A8. Changing to either deployment path changes the execution
+protocol and requires model/backend/bit-setting support checks in the common
+environment. Correct simulation-based accuracy evaluation and real low-bit
+deployment are distinct implementation scopes. Our selected direction is the
+paper's method/bit/symmetry protocol, with pinned upstream implementations and
+explicitly documented gaps where the paper does not identify its execution
+backend or hyperparameters. We do not silently substitute another quantizer.
+
+### Paper method settings and remaining reproduction gaps
+
+[Section 4.1](https://arxiv.org/html/2511.13023v1#S4.SS1) specifies both W8A8 and
+W4A8 for all three methods: SmoothQuant uses symmetric weights/activations;
+OmniQuant uses asymmetric weights and symmetric activations; SpinQuant uses
+asymmetric weights/activations. Those choices take precedence over the notebook
+smoke recipe and any conflicting upstream defaults. Other settings stay in YAML
+and their upstream source/default or our explicit adaptation must be documented.
+
+The paper does not identify the integer kernels/export format or publish pinned
+adaptations for these model families. We can implement and test its stated
+quantization rules and measure our concrete implementation, but cannot certify
+an identical unpublished deployment backend. Floating simulation must retain
+that label in accuracy and performance observations. We will not present its
+storage/throughput as integer-kernel savings or tune counters to match Table 3.
+
+The SmoothQuant correction passed real numerical grid checks at four/eight bits,
+seeded Llama/Qwen2 pipeline checks at both widths, and pretrained SmolLM/Qwen
+W4A8 CPU FP16 quantize/save/restore/accuracy/perplexity/inference/continuation/
+benchmark checks with small calibration inputs. Full 512-sample calibration,
+CUDA and Docker execution remain untested. OmniQuant and SpinQuant are next,
+each in its own tested commit; they are not yet claimed implemented.

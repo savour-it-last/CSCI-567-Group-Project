@@ -7,7 +7,7 @@ import sys
 import tempfile
 from importlib import import_module
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import yaml
 
@@ -24,6 +24,25 @@ class SmoothQuantRealCheck:
     """Actual pipeline CLI, native save/restore and existing benchmark handoff."""
 
     repository = Path(__file__).resolve().parents[1]
+
+    @staticmethod
+    def verify_quantization_math() -> None:
+        torch = import_module("torch")
+        fake = import_module("smoothquant.fake_quant")
+        for bits in (4, 8):
+            linear = torch.nn.Linear(4, 2, bias=False)
+            weight = torch.tensor([[-3.0, -0.8, 0.2, 2.0], [0.01, -0.32, 0.87, 1.1]])
+            linear.weight.data.copy_(weight)
+            scale = weight.abs().amax(dim=-1, keepdim=True).clamp(min=1e-5) / (
+                2 ** (bits - 1) - 1
+            )
+            expected_weight = (weight / scale).round() * scale
+            actual = fake.W8A8Linear.from_float(linear, weight_bits=bits)
+            torch.testing.assert_close(actual.weight, expected_weight)
+            inputs = torch.tensor([[0.37, -1.1, 0.4, 0.0]])
+            act_scale = inputs.abs().amax(dim=-1, keepdim=True).clamp(min=1e-5) / 127
+            expected = ((inputs / act_scale).round() * act_scale) @ expected_weight.T
+            torch.testing.assert_close(actual(inputs.clone()), expected)
 
     @staticmethod
     def invoke(path: Path, modules: list[str]) -> subprocess.CompletedProcess[str]:
@@ -79,7 +98,9 @@ class SmoothQuantRealCheck:
         for name in ("accuracy", "perplexity", "inference"):
             job = getattr(config.experiments, name).execution
             job.output_file = root / f"{name}.csv"
-            job.variant = "smoothquant_fake_w8a8"
+            job.variant = (
+                f"smoothquant_fake_w{config.quantization.settings.weight_bits}a8"
+            )
             job.protocol_id = "smoothquant_pipeline_smoke_v1"
             job.record_limit = 1
             job.observer.sampling_interval_seconds = 0.01
@@ -196,11 +217,12 @@ class SmoothQuantRealCheck:
         for name in ("accuracy", "perplexity", "inference", "cost"):
             assert self.read(root / "benchmarks" / f"{name}.csv")
         print(
-            f"{config.run.model}: quantize -> atomic artifact -> fresh-process restore -> all three experiments/resume -> benchmarks passed",
+            f"{config.run.model} W{config.quantization.settings.weight_bits}A8: quantize -> atomic artifact -> fresh-process restore -> all three experiments/resume -> benchmarks passed",
             flush=True,
         )
 
     def tiny(self) -> None:
+        self.verify_quantization_math()
         torch, transformers = import_module("torch"), import_module("transformers")
         datasets = import_module("datasets")
         with tempfile.TemporaryDirectory(prefix="smoothquant-real-") as temporary:
@@ -212,8 +234,14 @@ class SmoothQuantRealCheck:
                 TOKENIZERS_PARALLELISM="false",
             )
             texts = ["water stone " * 12, "stone water " * 12]
-            for family in ("llama", "qwen2"):
-                folder = root / family
+            cases: tuple[tuple[str, Literal[4, 8]], ...] = (
+                ("llama", 8),
+                ("llama", 4),
+                ("qwen2", 8),
+                ("qwen2", 4),
+            )
+            for family, bits in cases:
+                folder = root / f"{family}_w{bits}"
                 folder.mkdir()
                 checkpoint = folder / "full"
                 vocabulary = TinyModelFixture.create(checkpoint)
@@ -256,6 +284,10 @@ class SmoothQuantRealCheck:
                 assert config.experiments.quantization_cost is not None
                 cost = config.experiments.quantization_cost.execution
                 cost.calibration_record_limit, cost.minimum_text_characters = 2, 1
+                cost.calibration_shuffle_seed = None
+                assert config.quantization is not None
+                config.quantization.settings.weight_bits = bits
+                config.quantization.settings.calibration_max_length = 32
                 datasets.DatasetDict(
                     {
                         "train": datasets.Dataset.from_dict({"text": texts}),
@@ -283,6 +315,8 @@ class SmoothQuantRealCheck:
         parser = argparse.ArgumentParser()
         parser.add_argument("--config", type=Path)
         parser.add_argument("--tiny", action="store_true")
+        parser.add_argument("--calibration-samples", type=int, default=2)
+        parser.add_argument("--calibration-length", type=int, default=32)
         args = parser.parse_args()
         if args.tiny:
             self.tiny()
@@ -290,7 +324,16 @@ class SmoothQuantRealCheck:
             with tempfile.TemporaryDirectory(
                 prefix="smoothquant-configured-"
             ) as temporary:
-                self.exercise(PipelineRunner.read_config(args.config), Path(temporary))
+                config = PipelineRunner.read_config(args.config)
+                assert (
+                    config.quantization is not None
+                    and config.experiments.quantization_cost is not None
+                )
+                config.experiments.quantization_cost.execution.calibration_record_limit = args.calibration_samples
+                config.quantization.settings.calibration_max_length = (
+                    args.calibration_length
+                )
+                self.exercise(config, Path(temporary))
             print(
                 "Temporary quantized artifact and result files removed; saved source inputs retained"
             )

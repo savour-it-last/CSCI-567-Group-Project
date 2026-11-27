@@ -31,11 +31,12 @@ if TYPE_CHECKING:
 class SmoothQuantCalibration(TextInputConfig):
     samples: PositiveInt
     minimum_text_characters: NonNegativeInt
+    shuffle_seed: NonNegativeInt | None
     dataset_source: DatasetConfig
 
 
 class SmoothQuantArtifact(BaseModel):
-    format: Literal["smoothquant_fake_w8a8_v1"] = "smoothquant_fake_w8a8_v1"
+    format: Literal["smoothquant_accuracy_v2"] = "smoothquant_accuracy_v2"
     source_revision: str
     compatibility_patch: str
     model_source: str
@@ -84,6 +85,7 @@ class SmoothQuantPipelineRunner(BaseMeasuredQuantizer):
             text_column=source.text_column,
             samples=source.execution.calibration_record_limit,
             minimum_text_characters=source.execution.minimum_text_characters,
+            shuffle_seed=source.execution.calibration_shuffle_seed,
             dataset_source=self.config.datasets[source.dataset],
         )
 

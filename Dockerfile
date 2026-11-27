@@ -53,13 +53,13 @@ COPY environment/requirements-model-loading.txt environment/requirements-quantiz
 RUN python -m pip install --no-cache-dir pip==25.3 setuptools==80.9.0 wheel==0.45.1 \
     && python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cu130 torch==2.9.1 \
     && python -m pip install --no-cache-dir -r environment/requirements-quantization.txt
-COPY environment/patches/smoothquant_qwen2.patch /tmp/smoothquant_qwen2.patch
+COPY environment/patches/smoothquant_compat.patch /tmp/smoothquant_compat.patch
 RUN git clone https://github.com/mit-han-lab/smoothquant.git /opt/smoothquant \
     && cd /opt/smoothquant \
     && git checkout --detach c61476d728e42ae0d8a35e7e78494edcac3237b5 \
-    && git apply --check /tmp/smoothquant_qwen2.patch \
-    && git apply /tmp/smoothquant_qwen2.patch \
-    && printf 'REVISION = "c61476d728e42ae0d8a35e7e78494edcac3237b5"\nPATCH = "qwen2_dispatch_v1"\n' > smoothquant/_project_build.py \
+    && git apply --check /tmp/smoothquant_compat.patch \
+    && git apply /tmp/smoothquant_compat.patch \
+    && printf 'REVISION = "c61476d728e42ae0d8a35e7e78494edcac3237b5"\nPATCH = "qwen2_w4a8_v2"\n' > smoothquant/_project_build.py \
     && python -m pip install --no-cache-dir --no-deps --no-build-isolation . \
     && python -m pip check \
     && python -m pip freeze > /opt/quantization-environment.txt

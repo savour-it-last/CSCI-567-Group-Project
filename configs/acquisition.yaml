@@ -54,15 +54,18 @@ quantization:
   # Calibration data/count/filter and observation/output settings live once in
   # experiments.quantization_cost, for both automatic and cost-only runs.
   settings:
-    # This is what the notebook ran: fake W8A8, not packed INT8 kernels.
-    # Upstream implements eight bits only; another value raises.
+    # Paper section 4.1: symmetric W8A8 or W4A8. Select weight_bits: 4 or 8.
+    # Accuracy implementation rounds/dequantizes; no integer backend is implied.
     weight_bits: 8
     activation_bits: 8
+    weight_symmetric: true
+    activation_symmetric: true
     weight_quantization: per_channel
     activation_quantization: per_token
     quantize_bmm_input: true
     alpha: 0.5
-    calibration_max_length: 128
+    # Upstream generate_act_scales.py default; paper does not state this length.
+    calibration_max_length: 512
     # Explicit equivalent of the notebook tokenizer's default.
     add_special_tokens: true
 
@@ -383,7 +386,7 @@ experiments:
     execution:
       quantizer: smoothquant
       variant: smoothquant_w8a8
-      protocol_id: smoothquant_notebook_calibration_conversion_v1
+      protocol_id: smoothquant_w8a8_paper_settings_accuracy_v2
       output_file: results/quantization_cost.csv
       # Changes with model/method. A fresh subfolder is assigned per repetition.
       artifacts_path: models/quantized/smollm135m/smoothquant_w8a8
@@ -392,9 +395,12 @@ experiments:
       record_limit: 1
       # OUR explicit choice: paper does not state quantization repeat count.
       repetitions: &quantization_repetitions 1
-      # OUR notebook smoke recipe, not the paper's full calibration settings.
-      calibration_record_limit: 16
-      minimum_text_characters: 32
+      # Upstream calibration.py defaults: 512 samples, shuffled with seed 42.
+      # The paper names WikiText2 but omits these values. Our explicit fallback.
+      calibration_record_limit: 512
+      calibration_shuffle_seed: 42
+      # WikiText2 has blank rows: exclude blanks; impose no extra length filter.
+      minimum_text_characters: 0
       drop_blank_text: true
       observer: *default_observer
       output_columns: &quantization_result_columns
