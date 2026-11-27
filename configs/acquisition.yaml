@@ -248,3 +248,29 @@ benchmarks:
       # They describe tokens/s averaged over iterations; this is our explicit
       # reading. Also report total_tokens_over_time without overwriting either.
       throughput_aggregation: mean_iteration
+  quantization_cost:
+    # This is what they did: time the WHOLE quantization invocation, including
+    # calibration and any method-specific optimization, and record its GPU peak.
+    # These are saved observations; this benchmark never quantizes a model.
+    input_files: [quantization_cost.csv]
+    output_file: quantization_cost.csv
+    columns:
+      # These mappings change with the producer's CSV headers, not Python code.
+      model: model
+      variant: variant
+      dataset: dataset
+      split: split
+      protocol_id: protocol_id
+      call_id: call_id
+      repetition: repetition
+      elapsed_seconds: quantization_elapsed_s
+      peak_gpu_memory_bytes: quantization_peak_bytes
+    params:
+      # OUR explicit single-invocation setting: the paper does not state repeats.
+      # Increase this to summarize repeated completed quantizations of one model.
+      expected_repetitions: 1
+      # false permits a prefix of completed repetitions and marks it incomplete.
+      # It never treats an unfinished quantization invocation as a completed one.
+      require_complete_run: true
+      # mean/median matter only with repeats; both are saved alongside min/max.
+      time_aggregation: mean

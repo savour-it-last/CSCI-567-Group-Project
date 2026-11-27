@@ -5,6 +5,7 @@ from base import BaseBenchmark
 from src.benchmarks.accuracy import AccuracyBenchmark
 from src.benchmarks.inference import InferenceBenchmark
 from src.benchmarks.perplexity import PerplexityBenchmark
+from src.benchmarks.quantization_cost import QuantizationCostBenchmark
 
 
 class DummyBenchmark(BaseBenchmark):
@@ -20,5 +21,6 @@ benchmark_menu: dict[str, BaseBenchmark] = {
     "accuracy": AccuracyBenchmark(),
     "perplexity": PerplexityBenchmark(),
     "inference": InferenceBenchmark(),
+    "quantization_cost": QuantizationCostBenchmark(),
     # TODO: Add other benchmarks
 }

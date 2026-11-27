@@ -5,6 +5,7 @@ from pydantic import BaseModel
 from src.benchmarks.accuracy import AccuracyBenchmarkConfig
 from src.benchmarks.inference import InferenceBenchmarkConfig
 from src.benchmarks.perplexity import PerplexityBenchmarkConfig
+from src.benchmarks.quantization_cost import QuantizationCostBenchmarkConfig
 from src.datasets.datasets import DatasetConfig
 from src.experiments.experiments import ExperimentsConfig
 
@@ -32,6 +33,7 @@ class BenchmarkConfig(BaseModel):
     accuracy: AccuracyBenchmarkConfig | None
     perplexity: PerplexityBenchmarkConfig | None
     inference: InferenceBenchmarkConfig | None
+    quantization_cost: QuantizationCostBenchmarkConfig | None
 
 
 class TopLevelConfig(BaseModel):

@@ -1,0 +1,4 @@
+model,variant,dataset,split,protocol_id,call_id,repetition,quantization_elapsed_s,quantization_peak_bytes
+smollm135m,smoothquant_w8a8,wikitext2,train,synthetic_quantization_v1,quantization:0,0,120,800000000
+smollm135m,omniquant_w8a8,wikitext2,train,synthetic_quantization_v1,quantization:0,0,720,2800000000
+smollm135m,spinquant_w8a8,wikitext2,train,synthetic_quantization_v1,quantization:0,0,840,1600000000

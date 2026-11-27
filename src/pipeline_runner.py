@@ -13,6 +13,10 @@ from base import BaseBenchmark
 from src.benchmarks.accuracy import AccuracyInput, AccuracyRecord
 from src.benchmarks.inference import InferenceInput, InferenceRecord
 from src.benchmarks.perplexity import PerplexityInput, PerplexityRecord
+from src.benchmarks.quantization_cost import (
+    QuantizationCostInput,
+    QuantizationCostRecord,
+)
 from src.experiments.multiple_choice import AccuracyInputValidator
 from src.experiments.text import TextInputValidator
 from src.models.config import TopLevelConfig
@@ -224,6 +228,23 @@ class BenchmarkPipelineRunner:
         rows = list(self.benchmark.run(InferenceInput(config=config, records=records)))
         self._write_results(destination, rows)
 
+    def run_quantization_cost(self) -> None:
+        stage = self.config.benchmarks
+        if stage is None or stage.quantization_cost is None:
+            raise ValueError("Quantization cost requires benchmarks.quantization_cost")
+        config = stage.quantization_cost
+        destination = self._output_path(config.output_file)
+        if destination is None:
+            return
+        records = [
+            QuantizationCostRecord.model_validate(row)
+            for row in self._read_rows(config.input_files, config.columns.model_dump())
+        ]
+        rows = list(
+            self.benchmark.run(QuantizationCostInput(config=config, records=records))
+        )
+        self._write_results(destination, rows)
+
 
 class PipelineCLI:
     """Translate command-line selections into one pipeline invocation."""
@@ -241,6 +262,7 @@ class PipelineCLI:
                 "accuracy",
                 "perplexity",
                 "inference",
+                "quantization_cost",
             ],
             required=True,
         )
@@ -275,6 +297,13 @@ class PipelineCLI:
                 config, benchmark_menu["inference"]
             )
             benchmark_runner.run_inference()
+        if "quantization_cost" in arguments.modules:
+            from src.factories.benchmarks import benchmark_menu
+
+            benchmark_runner = BenchmarkPipelineRunner(
+                config, benchmark_menu["quantization_cost"]
+            )
+            benchmark_runner.run_quantization_cost()
 
 
 if __name__ == "__main__":

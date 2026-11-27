@@ -87,6 +87,15 @@ is the same.
 
 ### Run Records and Measurements
 
+**Required for every model run:** environment observation through the existing
+`BaseObserver` module is mandatory, regardless of experiment or model variant.
+There will be no configuration switch to disable it. Observer implementation and
+sampling settings may be configurable; capturing observations is a fixed pipeline
+requirement. Future execution modules must preserve this behavior and save the
+observations with the corresponding call/run identity. Benchmarks read those
+saved measurements; they do not start another observer or invent missing data.
+This branch implements calculators only, not the production observer or GPU runs.
+
 Each yielded experiment result receives one unique `run_id`. All observer
 measurements collected during that run are attached to the same record:
 
@@ -125,8 +134,8 @@ separately.
 
 Actual model inference, quantization, and system sampling still need
 implementation. Model downloading, shared dataset loading/saving, input preflight
-validation, and accuracy/perplexity/inference calculations from saved CSVs are
-implemented.
+validation, and accuracy/perplexity/inference/quantization-cost calculations from
+saved CSVs are implemented.
 The other paper benchmark calculations remain on the checklist below.
 
 ### Model Links
@@ -455,7 +464,8 @@ time:
 - [x] Inference throughput/timing, peak GPU memory, model storage, parameter count,
   and MAC reports from saved call measurements. Actual GPU measurement remains
   to be implemented.
-- [ ] Quantization time and peak GPU memory reports.
+- [x] Quantization time and peak GPU memory reports from saved observations.
+  Actual quantization and observation remain future execution work.
 - [ ] SLMQ_perf, SLMQ_infer, and SLMQ_quant aggregate scores, with explicit
   configuration/documentation for any ambiguous formula interpretation.
 
@@ -624,3 +634,61 @@ profiler; changing quantization bits does not make this calculator invent a
 smaller operation count. The CSV schema and explicit measurement conventions are
 our interface, not a recovered author implementation. The SLMQ_infer composite
 and actual GPU measurement are separate future modules.
+
+
+### Quantization-cost benchmarking from saved observations
+
+Run `bash scripts/smoke_quantization_cost.sh` for CPU-only fixture tests. To inspect
+the synthetic example through the production CLI:
+
+```bash
+mkdir -p work/data/results
+cp tests/fixtures/quantization_cost.csv work/data/results/quantization_cost.csv
+bash scripts/run.sh --config configs/acquisition.yaml --modules quantization_cost
+# Output: work/data/benchmarks/quantization_cost.csv
+```
+
+`benchmarks.quantization_cost` in the SAME YAML declares input/output files,
+every input-column mapping, and all summary settings:
+
+```yaml
+params:
+  expected_repetitions: 1
+  require_complete_run: true
+  time_aggregation: mean
+```
+
+[The paper's track 3](https://arxiv.org/html/2511.13023v1#S4.SS2) measures the
+whole quantization invocation, including calibration and optimization, and its
+peak GPU memory. The producer must save one row per **completed** invocation:
+shared model/variant/dataset/split/protocol fields, unique `call_id`, zero-based
+`repetition`, finite positive `elapsed_seconds`, and nonnegative integer
+`peak_gpu_memory_bytes`. The YAML maps these roles to the actual CSV headers;
+values must already be seconds and bytes. Dataset/split identify calibration
+data for this benchmark. There is no fabricated FP16 quantization cost.
+
+The example uses one invocation per method. This repetition count is OUR explicit
+choice because the paper does not state a repetition protocol. For repeated
+invocations, `time_aggregation` selects `mean` or `median`; the result always saves
+both, total/min/max elapsed time, and the maximum observed GPU peak. Neither
+timing nor memory is estimated from inference results. The fixture reports
+120/720/840 seconds and 800000000/2800000000/1600000000 bytes for three synthetic
+methods; these are test data, not measured research results.
+
+With `require_complete_run: false`, a prefix of completed repetitions can be
+summarized, with actual/expected counts and `complete_run: false`. This does not
+make a partially executed quantization invocation valid input. Gaps, repeated
+indices, extra repetitions, duplicate call IDs, and invalid measurements raise.
+Model/variant/dataset/split/protocol groups stay separate, even when multiple
+files are read. Use a different protocol ID for different hardware, software,
+calibration/optimization settings, timing boundaries, or memory counters.
+
+The existing observer module will capture environment observations for every
+model run. Quantization observations must likewise cover the full operation;
+the future producer must define GPU synchronization and reset the selected peak
+counter before measurement. Raw observer samples should remain available,
+linked to their call identity, beyond the summary fields this calculator reads.
+The paper does not identify the exact memory counter or every timing boundary;
+our eventual producer conventions must be explicit. This benchmark only consumes
+saved data, using pipeline-runner file I/O. Actual model execution and the
+SLMQ_quant composite are separate work.
