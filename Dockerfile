@@ -9,6 +9,17 @@ COPY base.py .
 COPY configs/ configs/
 ENTRYPOINT ["python", "-m", "src.pipeline_runner"]
 
+# Optional full-checkpoint loading only; NOT the method-specific quantization image.
+FROM acquisition AS model_loading
+ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu
+COPY environment/requirements-model-loading.txt environment/
+# Keep the Torch version in sync with requirements-model-loading.txt. Install
+# the chosen build first; the shared requirements preserve its CPU/cu130 variant.
+RUN python -m pip install --no-cache-dir --index-url "${TORCH_INDEX_URL}" torch==2.9.1 \
+    && python -m pip install --no-cache-dir -r environment/requirements-model-loading.txt \
+    && python -m pip check
+COPY scripts/check_model_loading_real.py scripts/
+
 FROM acquisition AS development
 COPY requirement-dev.txt .
 RUN python -m pip install --no-cache-dir -r requirement-dev.txt

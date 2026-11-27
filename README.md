@@ -39,6 +39,102 @@ Each calculator also has a `scripts/smoke_*.sh` check.
 Model execution, quantization, mandatory observation, and GPU setup remain later
 experiment work. Paper interpretation differences are documented below.
 
+## Full-checkpoint model loading
+
+`HuggingFaceModelLoader` loads SmolLM and Qwen through the same AutoModel/Tokenizer
+API and returns a typed bundle. `model_loading` in the single YAML specifies all
+loading options. A null checkpoint path selects the downloaded full model for
+`run.model`; an explicit path can select another full Hugging Face export. Full
+fine-tuned exports need no separate loader, but no fine-tuning stage is added.
+Adapters and the paper's quantized method checkpoints are not supported here.
+
+`bash scripts/smoke_model_loading.sh` runs local SDK-mock tests without Torch or
+weights. `bash scripts/run.sh --config configs/acquisition.yaml --modules model load`
+downloads the selected checkpoint if absent, then loads it when the optional model
+SDK dependencies are installed. `--modules load` alone expects saved directories
+and raises if they are missing; it does not backtrack or repair downloads.
+
+The example preserves FP16 baseline weights but selects CPU for a Mac load-only
+check. Set `device: cuda:0` on the node. The paper used A800 GPUs; CPU loading is
+not a reproduction of GPU performance. Attention backend and loader API options
+are our explicit choices because the paper does not specify them. Loading sets
+evaluation mode and performs no forward pass, generation, quantization, or
+observation. Observation will be mandatory when experiments are implemented.
+
+### Model-loading dependencies and real smoke check
+
+Local validation loaded pinned SmolLM-135M offline on CPU as FP16
+(134,515,008 parameters; tokenizer vocabulary 49,152), through both the real
+smoke check and production CLI. A tiny random Qwen2 architecture fixture also
+passed the initial load-only check.
+
+Later, manually launched M5 diagnostics loaded BOTH real SmolLM-135M and
+Qwen2.5-0.5B as FP16 on `mps:0` and generated 48 tokens each. The full Qwen
+checkpoint was pinned to `060db6499f32faf8b98477b0a26969ef7d8b9987`; its offline
+reuse and fresh MPS reload also passed. These one-off diagnostics are not formal
+experiments or paper benchmarks. Test weights, caches, and result CSVs were removed.
+
+Install `environment/requirements-model-loading.txt` in a separate Python 3.11
+environment. Torch 2.9.1, Transformers 4.44.2, and Accelerate 0.34.2 match the
+notebook's spin311 stack. Benchmark/acquisition-only environments remain free of
+Torch. Software versions live in requirement files and Docker, not runtime YAML.
+The paper specifies FP16 and its model families, not this exact software stack.
+
+```bash
+pip install -r environment/requirements-model-loading.txt
+# Download explicitly if necessary; the loader itself does not download:
+bash scripts/run.sh --config configs/acquisition.yaml --modules model
+# Inspect loaded device/dtype, evaluation mode, parameter count, and tokenizer:
+bash scripts/smoke_model_loading.sh --real --config configs/acquisition.yaml
+```
+
+The same smoke script is intended for the node after changing the YAML device to
+`cuda:0`. It performs no forward pass or generation. The local Mac CPU check
+verifies loading only; CUDA kernels and method checkpoints still require their
+own node tests. A full fine-tuned HF export, if ever needed, uses the same loader;
+adapter-only and method-specific quantized artifacts do not.
+
+The optional Docker target installs that stack, defaulting to CPU wheels:
+
+```bash
+docker build --target model_loading -t csci567-model-loading .
+# CUDA 13.0 wheels matching the notebook; compatible host driver/toolkit required:
+docker build --target model_loading \
+  --build-arg TORCH_INDEX_URL=https://download.pytorch.org/whl/cu130 \
+  -t csci567-model-loading-cuda .
+```
+
+It inherits the pipeline CLI entry point. Mount the configured saved models and
+config, then pass `--config ... --modules load`. The real check is also available
+by overriding the entry point with `--entrypoint python` and passing
+`-m scripts.check_model_loading_real --config ...`. These images support plain
+checkpoint loading; they do not include the notebook's method repositories,
+Hadamard build, or quantizer patches. The development image still runs the full
+mock/benchmark suite without installing Torch. Docker image builds and CUDA
+loading remain unverified on this Mac, where Docker/CUDA are unavailable.
+
+### Branch target and remaining validation
+
+The branch target is met: one YAML-driven loader for full Hugging Face
+checkpoints, shared by SmolLM and Qwen, with pipeline path resolution, lazy SDK
+imports, pinned optional dependencies, and local/node smoke entry points. All
+69 local tests, Ruff, and strict mypy pass. Real SmolLM-135M CPU/MPS FP16 loading
+and real Qwen2.5-0.5B MPS FP16 loading are verified, including short MPS generation
+checks and the Qwen offline-reuse/fresh-reload check.
+
+Not yet verified:
+
+- Actual Docker image builds and execution of the CPU/CUDA container variants.
+- NVIDIA/CUDA loading or generation on the compute node, including host-driver
+  and container GPU compatibility. M5/MPS success does not establish CUDA support.
+- The larger SmolLM checkpoint.
+- Real fine-tuned full exports, other weight formats, and other dtype/device
+  combinations; relevant option forwarding is mock-tested only.
+
+Quantized method-checkpoint restoration, adapter loading, formal experiments,
+and mandatory environment observation are outside this branch's implemented
+scope. They must not be inferred from this loading milestone.
+
 ## Architecture
 
 The following diagram translates the Excalidraw architecture into Mermaid.

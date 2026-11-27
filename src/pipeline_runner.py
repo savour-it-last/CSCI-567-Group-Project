@@ -26,7 +26,9 @@ from src.benchmarks.slmq_perf import (
 from src.benchmarks.slmq_quant import QuantizationScoreInput, QuantizationScoreRecord
 from src.experiments.multiple_choice import AccuracyInputValidator
 from src.experiments.text import TextInputValidator
+from src.models.base import ModelBundle
 from src.models.config import TopLevelConfig
+from src.models.model_loader import HuggingFaceModelLoader
 from src.utils import ColumnUtils, PathUtils, RowUtils
 
 if TYPE_CHECKING:
@@ -133,6 +135,39 @@ class PipelineRunner:
             self.download_datasets()
         if "verify" in modules:
             self.validate_inputs()
+
+
+class ModelLoadingPipelineRunner:
+    """Resolve and check saved paths, then return the loader's typed bundle."""
+
+    def __init__(self, config: TopLevelConfig, loader: HuggingFaceModelLoader) -> None:
+        self.config = config
+        self.loader = loader
+
+    def run(self) -> ModelBundle:
+        settings = self.config.model_loading
+        if settings is None:
+            raise ValueError("Model loading requires the model_loading config section")
+        selected = self.config.models[self.config.run.model]
+        checkpoint = PathUtils.resolve(
+            self.config.top_level_path,
+            settings.checkpoint_path
+            if settings.checkpoint_path is not None
+            else self.config.paths.full_models / selected.folder,
+        )
+        tokenizer = (
+            PathUtils.resolve(self.config.top_level_path, settings.tokenizer_path)
+            if settings.tokenizer_path is not None
+            else checkpoint
+        )
+        for path in (checkpoint, tokenizer):
+            if not path.exists():
+                raise FileNotFoundError(path)
+            if not path.is_dir():
+                raise NotADirectoryError(
+                    f"Expected a Hugging Face checkpoint directory: {path}"
+                )
+        return self.loader.load(checkpoint, tokenizer, settings)
 
 
 class BenchmarkPipelineRunner:
@@ -332,6 +367,7 @@ class PipelineCLI:
             nargs="+",
             choices=[
                 "model",
+                "load",
                 "datasets",
                 "verify",
                 "accuracy",
@@ -354,6 +390,11 @@ class PipelineCLI:
 
             runner = PipelineRunner(config, ModelDownloader(), DatasetDownloader())
             runner.run(arguments.modules)
+        if "load" in arguments.modules:
+            bundle = ModelLoadingPipelineRunner(config, HuggingFaceModelLoader()).run()
+            print(
+                f"Loaded {bundle.checkpoint_path} on {bundle.device} as {bundle.dtype}; no inference performed"
+            )
         if "accuracy" in arguments.modules:
             from src.factories.benchmarks import benchmark_menu
 

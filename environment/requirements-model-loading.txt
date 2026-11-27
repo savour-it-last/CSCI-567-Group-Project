@@ -1,0 +1,6 @@
+-r ../requirements.txt
+# Match the notebook's spin311 model-loading stack. Docker chooses the Torch
+# CPU or cu130 wheel index at BUILD time; runtime YAML never installs packages.
+torch==2.9.1
+transformers==4.44.2
+accelerate==0.34.2

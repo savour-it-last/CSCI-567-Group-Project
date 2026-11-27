@@ -11,6 +11,7 @@ from src.benchmarks.slmq_perf import PerformanceBenchmarkConfig
 from src.benchmarks.slmq_quant import QuantizationScoreConfig
 from src.datasets.datasets import DatasetConfig
 from src.experiments.experiments import ExperimentsConfig
+from src.models.model_loader import ModelLoadingConfig
 
 
 class PathsConfig(BaseModel):
@@ -50,3 +51,4 @@ class TopLevelConfig(BaseModel):
     datasets: dict[str, DatasetConfig]
     experiments: ExperimentsConfig
     benchmarks: BenchmarkConfig | None
+    model_loading: ModelLoadingConfig | None
