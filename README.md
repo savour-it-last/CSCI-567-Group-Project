@@ -66,8 +66,11 @@ observation. Observation will be mandatory when experiments are implemented.
 Local validation loaded the pinned SmolLM-135M offline on CPU as FP16
 (134,515,008 parameters; tokenizer vocabulary 49,152), through both the real
 smoke check and production CLI. A tiny random Qwen2 fixture passed the same
-loader; the actual Qwen2.5-0.5B weights were not downloaded. No forward pass or
-generation was run, and temporary checkpoint/download caches were removed.
+loader; the actual Qwen2.5-0.5B weights were not downloaded. These CPU/fixture
+checks were load-only. A later manually launched M5 smoke check verified FP16
+parameters on `mps:0` and generated 48 tokens. That one-off diagnostic is not an
+experiment implementation or paper benchmark. Test weights, caches, and its
+result CSV were removed.
 
 Install `environment/requirements-model-loading.txt` in a separate Python 3.11
 environment. Torch 2.9.1, Transformers 4.44.2, and Accelerate 0.34.2 match the
@@ -83,7 +86,7 @@ bash scripts/run.sh --config configs/acquisition.yaml --modules model
 bash scripts/smoke_model_loading.sh --real --config configs/acquisition.yaml
 ```
 
-The same smoke script works on the node after changing the YAML device to
+The same smoke script is intended for the node after changing the YAML device to
 `cuda:0`. It performs no forward pass or generation. The local Mac CPU check
 verifies loading only; CUDA kernels and method checkpoints still require their
 own node tests. A full fine-tuned HF export, if ever needed, uses the same loader;
@@ -107,6 +110,27 @@ checkpoint loading; they do not include the notebook's method repositories,
 Hadamard build, or quantizer patches. The development image still runs the full
 mock/benchmark suite without installing Torch. Docker image builds and CUDA
 loading remain unverified on this Mac, where Docker/CUDA are unavailable.
+
+### Branch target and remaining validation
+
+The branch target is met: one YAML-driven loader for full Hugging Face
+checkpoints, shared by SmolLM and Qwen, with pipeline path resolution, lazy SDK
+imports, pinned optional dependencies, and local/node smoke entry points. All
+69 local tests, Ruff, and strict mypy pass. Real SmolLM-135M CPU/MPS FP16 loading
+is verified; only a tiny random Qwen2 architecture fixture was tested for Qwen.
+
+Not yet verified:
+
+- Actual Docker image builds and execution of the CPU/CUDA container variants.
+- NVIDIA/CUDA loading or generation on the compute node, including host-driver
+  and container GPU compatibility. M5/MPS success does not establish CUDA support.
+- Full Qwen2.5-0.5B weights and the larger SmolLM checkpoint.
+- Real fine-tuned full exports, other weight formats, and other dtype/device
+  combinations; relevant option forwarding is mock-tested only.
+
+Quantized method-checkpoint restoration, adapter loading, formal experiments,
+and mandatory environment observation are outside this branch's implemented
+scope. They must not be inferred from this loading milestone.
 
 ## Architecture
 
