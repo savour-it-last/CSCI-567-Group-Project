@@ -488,6 +488,81 @@ backend. Missing GPU peaks remain empty for diagnostic data; the paper benchmark
 requires them by default. No algorithm, CUDA, child-process instrumentation, or
 quantized-artifact loader is validated by these interface tests.
 
+## Configurable observation within each call
+
+An experiment still yields one result per model call. The observer collects
+start/end readings plus optional periodic readings **in memory for that call**,
+then returns them with the result. The pipeline writes one complete flat CSV row
+before starting the next call. There are no live callbacks, journals, standalone
+observer stages, or per-timestamp result rows. An interrupted call can lose its
+own unsaved result/readings; previously saved calls remain available for resume.
+
+The shared `observer` YAML anchor controls the interval, selected metric groups,
+missing-metric policy, metadata selection, and metadata output path. For example:
+
+```yaml
+sampling_interval_seconds: 1.0  # null = start/end only; any positive interval works
+metrics: [cpu_usage, process_memory, process_cpu_time, process_threads, gpu_memory]
+unavailable_metrics: record_null  # or error for required sensors
+```
+
+With a one-second interval, extra fields are `second_1_timestamp`,
+`second_1_elapsed_seconds`, `second_1_process_rss_bytes`, etc. Other intervals use
+`sample_1_*`, `sample_2_*`, etc. These are reading slots at a best-effort cadence;
+use saved timestamps/monotonic elapsed seconds for actual timing, not the column
+number. Short calls have start/end readings and CUDA's allocator peak without
+waiting for another tick. No call duration or number of samples is assumed.
+CUDA synchronization occurs at boundaries, never at each periodic reading.
+
+**Current benchmark calculators intentionally ignore the extra periodic columns.**
+They continue reading only their configured existing summary fields. Timestamped
+observations are retained for diagnostics, checking anomalies, and future data-only
+analysis. The per-call CPU summary uses its own whole-call counter; interval CPU
+percentages remain separate. RSS/VMS readings are snapshots, not a claimed exact
+CPU memory peak. CUDA tensor-memory peak comes from the allocator counter.
+
+When a longer call needs more columns, the pipeline streams existing rows into
+a same-directory temporary CSV, adds blank cells for older calls, writes the new
+row, flushes/fsyncs, and atomically replaces the file. With an unchanged header,
+it appends and flushes/fsyncs normally. Existing values are preserved, although
+file bytes change when columns expand. One writer per output file is required.
+A truncated append tail raises for inspection; no automatic repair or deletion
+is attempted. Very long calls can create wide rows; choose a suitable interval.
+
+Metric groups cover process CPU percentage/time, RSS/VMS, thread count, PyTorch
+GPU allocation/reservation/peak and MPS driver allocation where available, plus
+optional NVIDIA utilization, memory-I/O utilization, temperature, power in watts,
+and SM clock in MHz. NVML device sensors are device-wide and use native sensor
+averaging windows; faster polling does not create finer native measurements.
+Unsupported selected readings are empty with reasons, or raise under `error`.
+Unexpected sampling-worker errors propagate. `nvidia-ml-py` is pinned in the
+optional model requirements and installed by the model Docker target; CPU/MPS
+never invent NVIDIA readings.
+
+A separate flat `<result-stem>_environment.csv` records one environment row per
+execution, linked by `start_environment_id`/`end_environment_id`. Config selects
+hardware, software, model and source metadata, package versions, and allowlisted
+environment variables. Available fields include CPU/core/RAM/OS identity, GPU
+name/UUID/VRAM/compute capability, NVIDIA driver/CUDA versions, Python/Torch and
+requested library versions, Torch execution flags, actual model device/dtype,
+Git revision/dirty status, RNG/precision/determinism flags, and the resolved YAML
+config as a quoted scalar cell. `package_versions: all` records the installed
+distribution inventory; an explicit list restricts it.
+Missing metadata is listed explicitly. Runtime changes are recorded, not silently
+inferred from the config hash; keep environments fixed for research comparisons.
+
+For images without `.git`, stamp the declared source revision with Docker's
+`--build-arg SOURCE_COMMIT="$(git rev-parse HEAD)"`, or set the metadata config's
+`source_commit`. This is recorded separately from an observed checkout revision.
+A changed observation protocol/schema requires a fresh output path; older
+boundary-only results are not silently rewritten into the new measurement protocol.
+
+Run `bash scripts/smoke_observation.sh` for the observer-specific regression,
+and `bash scripts/smoke_all.sh` for the whole SDK-free suite. NVIDIA/MPS sensor
+branches are mocked locally; actual CUDA/driver/container validation still needs
+the node. Sampling can perturb measurements: keep settings matched across models,
+and use boundary-only mode when intentionally measuring monitoring overhead.
+
 ## Architecture
 
 The following diagram translates the Excalidraw architecture into Mermaid.
@@ -555,8 +630,10 @@ observations through `EnvironmentObserver`. The pipeline flattens these samples
 into the same CSV row as the typed score. CPU process RSS/time/threads and
 available device allocation counters are recorded. CUDA exposes allocated,
 reserved, and peak allocated bytes; MPS exposes current and driver allocation,
-with peak left empty. GPU utilization is unmeasured and stays empty. These are
-boundary snapshots, not a continuous trace or a CPU peak-memory measurement.
+with peak left empty. Optional NVML groups collect device utilization and sensor
+readings where supported; unavailable values remain empty with reasons. These are
+start/end and optional periodic snapshots, not a CPU peak-memory measurement.
+Their per-call histories are flattened into the same result row, as described above.
 Device synchronization and CUDA peak reset are explicit YAML settings.
 Benchmarks only read saved measurements.
 

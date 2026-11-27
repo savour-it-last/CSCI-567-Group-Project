@@ -10,6 +10,7 @@ from pathlib import Path
 
 import yaml
 
+from scripts.csv_checks import CSVChecks
 from scripts.model_fixture import TinyModelFixture
 from src.models.config import ModelConfig
 from src.pipeline_runner import PipelineRunner
@@ -125,13 +126,12 @@ class RealAccuracyExperimentCheck:
                 "One question -> two real forward calls -> two observed CSV rows; uniform-logit oracle passed"
             )
             # Same limit: skip the completed question and process only question two.
-            before = output.read_bytes()
             job.record_limit = 1
             path.write_text(yaml.safe_dump(config.model_dump(mode="json")))
             self.invoke(path, ["experiment_accuracy"], environment)
             complete = self.read(output)
-            assert len(complete) == 4 and complete[:2] == first
-            assert output.read_bytes().startswith(before)
+            assert len(complete) == 4
+            CSVChecks.preserved(first, complete)
             checkpoint.rename(root / "checkpoint_hidden")
             before = output.read_bytes()
             skipped = self.invoke(path, ["experiment_accuracy"], environment)
@@ -181,12 +181,11 @@ class RealAccuracyExperimentCheck:
             first_id = first[0][columns.entry_id]
             assert len(first) == int(first[0][columns.choice_count])
             assert {row[columns.entry_id] for row in first} == {first_id}
-            before = output.read_bytes()
             offline = {**os.environ, "HF_HUB_OFFLINE": "1", "HF_DATASETS_OFFLINE": "1"}
             continued = self.invoke(path, ["experiment_accuracy"], offline)
             complete = self.read(output)
             added = complete[len(first) :]
-            assert output.read_bytes().startswith(before)
+            CSVChecks.preserved(first, complete)
             assert added and len(added) == int(added[0][columns.choice_count])
             assert len({row[columns.entry_id] for row in added}) == 1
             assert added[0][columns.entry_id] != first_id

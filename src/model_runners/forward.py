@@ -16,6 +16,7 @@ class ForwardInput(BaseModel):
     macs: NonNegativeInt
     use_cache: bool
     synchronize_device: bool
+    collect_gpu_peak_memory: bool = True
 
 
 class ForwardOutput(ModelOutput):
@@ -101,6 +102,7 @@ class ForwardModelRunner(BaseModelRunner):
         peak = (
             int(torch.cuda.max_memory_allocated(model.device))
             if model.device.split(":")[0] == "cuda"
+            and input_data.collect_gpu_peak_memory
             else None
         )
         token_usage.input_tokens += len(input_data.token_ids) * input_data.batch_size

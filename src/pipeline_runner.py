@@ -13,7 +13,7 @@ from uuid import uuid4
 
 import yaml
 
-from base import BaseBenchmark, BaseModelRunner, BaseObserver, EnvironmentMetrics
+from base import BaseBenchmark, BaseModelRunner
 from src.benchmarks.accuracy import AccuracyInput, AccuracyRecord
 from src.benchmarks.inference import InferenceInput, InferenceRecord
 from src.benchmarks.perplexity import PerplexityInput, PerplexityRecord
@@ -57,11 +57,16 @@ from src.experiments.text import TextCorpusTokenizer, TextInputValidator
 from src.model_runners.forward import ForwardModelRunner
 from src.model_runners.likelihood import LikelihoodModelRunner
 from src.model_runners.quantization import QuantizationModelRunner
-from src.models.base import ModelBundle, ResultT
+from src.models.base import BaseCallObserver, ModelBundle, ResultT
 from src.models.benchmark import RunIdentity
 from src.models.config import PipelineModule, TopLevelConfig
 from src.models.model_loader import HuggingFaceModelLoader
-from src.observers.environment import EnvironmentObserver, ObservationMetrics
+from src.models.observation import ObservationColumns, ObservationMetrics
+from src.observers.environment import EnvironmentObserver, ObservationSettings
+from src.pipelines.observation import (
+    GrowingCSVWriter,
+    ObservationMetadataPipelineRunner,
+)
 from src.utils import ColumnUtils, PathUtils, RowUtils, SignatureUtils
 
 if TYPE_CHECKING:
@@ -235,6 +240,8 @@ class ExperimentCSV:
         ColumnUtils.validate_headers(fields, [])
         if any(not name for name in fields):
             raise ValueError("Output column names must be nonempty")
+        if any(ObservationColumns.is_sample_column(name) for name in fields):
+            raise ValueError("Output mapping uses a reserved observation sample column")
         return fields
 
     @staticmethod
@@ -259,7 +266,11 @@ class ExperimentCSV:
         with path.open(encoding="utf-8", newline="") as stream:
             reader = csv.DictReader(stream, strict=True)
             ColumnUtils.validate_headers(reader.fieldnames, header)
-            if reader.fieldnames != header:
+            actual = reader.fieldnames or []
+            if actual[: len(header)] != header or any(
+                not ObservationColumns.is_sample_column(name)
+                for name in actual[len(header) :]
+            ):
                 raise ValueError("Existing experiment CSV schema differs")
             for row in reader:
                 if None in row or any(value is None for value in row.values()):
@@ -282,8 +293,9 @@ class ExperimentCSV:
     @staticmethod
     def row(
         result: ResultT,
-        observations: dict[datetime, EnvironmentMetrics],
+        observations: dict[datetime, ObservationMetrics],
         aliases: dict[str, str],
+        settings: ObservationSettings,
     ) -> dict[str, object]:
         row: dict[str, object] = {
             aliases.get(name, name): value
@@ -293,11 +305,30 @@ class ExperimentCSV:
         for timestamp, observation in observations.items():
             values = observation.model_dump()
             phase = values.pop("phase", None)
+            if phase == "sample":
+                label = (
+                    "second" if settings.sampling_interval_seconds == 1.0 else "sample"
+                )
+                prefix = f"{label}_{observation.sample_index}"
+                fields = observation.model_dump()
+                fields["timestamp"] = timestamp.isoformat()
+                for name in ObservationColumns.selected(settings.metrics):
+                    column = f"{prefix}_{name}"
+                    if column in row:
+                        raise ValueError(
+                            f"Sample column collides with a result column: {column}"
+                        )
+                    row[column] = fields[name]
+                continue
             if phase not in {"start", "end"} or phase in phases:
                 raise ValueError(
                     "Expected unique start/end observations for every call"
                 )
             phases.add(phase)
+            if phase == "end" and values.get("call_cpu_usage") is not None:
+                # Preserve the existing per-call CPU summary; raw sample rows
+                # retain interval CPU percentages independently.
+                values["cpu_usage"] = values["call_cpu_usage"]
             row[f"{phase}_timestamp"] = timestamp.isoformat()
             row.update({f"{phase}_{name}": value for name, value in values.items()})
         if phases != {"start", "end"}:
@@ -313,7 +344,7 @@ class AccuracyPipelineRunner:
         config: TopLevelConfig,
         datasets: PipelineRunner,
         model_runner: BaseModelRunner,
-        observer: BaseObserver,
+        observer: BaseCallObserver,
     ) -> None:
         self.config = config
         self.datasets = datasets
@@ -447,30 +478,28 @@ class AccuracyPipelineRunner:
             logging.warning("No pending accuracy questions; model loading skipped")
             return
         path.parent.mkdir(parents=True, exist_ok=True)
-        mode = "a" if path.exists() else "x"
-        with path.open(mode, encoding="utf-8", newline="") as stream:
-            writer = csv.DictWriter(stream, fieldnames=header)
-            if mode == "x":
-                writer.writeheader()
-                stream.flush()
-                os.fsync(stream.fileno())
-            if bundle is None:
-                bundle = ModelLoadingPipelineRunner(
-                    self.config, HuggingFaceModelLoader()
-                ).run()
-            from src.factories.experiments import entry_experiments_menu
+        writer = GrowingCSVWriter(path, header)
+        if bundle is None:
+            bundle = ModelLoadingPipelineRunner(
+                self.config, HuggingFaceModelLoader()
+            ).run()
+        ObservationMetadataPipelineRunner.write(
+            self.config, path, settings.observer, self.observer, bundle
+        )
+        from src.factories.experiments import entry_experiments_menu
 
-            experiment = entry_experiments_menu["accuracy"](settings.scoring)
-            controller = EntryController(self.observer)
-            for observed in controller.run_entries(
-                chain([first], entries), experiment, bundle, self.model_runner
-            ):
-                row = ExperimentCSV.row(observed.result, observed.observations, aliases)
-                writer.writerow(row)
-                stream.flush()
-                os.fsync(stream.fileno())
-                saved[observed.result.call_id] = observed.result
-                logging.info("Saved accuracy call: %s", observed.result.call_id)
+        experiment = entry_experiments_menu["accuracy"](settings.scoring)
+        controller = EntryController(self.observer)
+        for observed in controller.run_entries(
+            chain([first], entries), experiment, bundle, self.model_runner
+        ):
+            writer.write(
+                ExperimentCSV.row(
+                    observed.result, observed.observations, aliases, settings.observer
+                )
+            )
+            saved[observed.result.call_id] = observed.result
+            logging.info("Saved accuracy call: %s", observed.result.call_id)
 
 
 class PerplexityPipelineRunner:
@@ -481,7 +510,7 @@ class PerplexityPipelineRunner:
         config: TopLevelConfig,
         datasets: PipelineRunner,
         model_runner: BaseModelRunner,
-        observer: BaseObserver,
+        observer: BaseCallObserver,
     ) -> None:
         self.config, self.datasets = config, datasets
         self.model_runner, self.observer = model_runner, observer
@@ -564,26 +593,23 @@ class PerplexityPipelineRunner:
             logging.warning("No pending perplexity windows; model loading skipped")
             return
         path.parent.mkdir(parents=True, exist_ok=True)
-        mode = "a" if path.exists() else "x"
-        with path.open(mode, encoding="utf-8", newline="") as stream:
-            writer = csv.DictWriter(stream, fieldnames=header)
-            if mode == "x":
-                writer.writeheader()
-                stream.flush()
-                os.fsync(stream.fileno())
-            if bundle is None:
-                bundle = loader.run()
-            controller = EntryController(self.observer)
-            experiment = PerplexityExperiment(settings.scoring)
-            for observed in controller.run_entries(
-                chain([first], entries), experiment, bundle, self.model_runner
-            ):
-                writer.writerow(
-                    ExperimentCSV.row(observed.result, observed.observations, aliases)
+        writer = GrowingCSVWriter(path, header)
+        if bundle is None:
+            bundle = loader.run()
+        ObservationMetadataPipelineRunner.write(
+            self.config, path, settings.observer, self.observer, bundle
+        )
+        controller = EntryController(self.observer)
+        experiment = PerplexityExperiment(settings.scoring)
+        for observed in controller.run_entries(
+            chain([first], entries), experiment, bundle, self.model_runner
+        ):
+            writer.write(
+                ExperimentCSV.row(
+                    observed.result, observed.observations, aliases, settings.observer
                 )
-                stream.flush()
-                os.fsync(stream.fileno())
-                logging.info("Saved perplexity call: %s", observed.result.call_id)
+            )
+            logging.info("Saved perplexity call: %s", observed.result.call_id)
 
     @staticmethod
     def _pending(
@@ -623,7 +649,7 @@ class InferencePipelineRunner:
         config: TopLevelConfig,
         datasets: PipelineRunner,
         model_runner: BaseModelRunner,
-        observer: BaseObserver,
+        observer: BaseCallObserver,
     ) -> None:
         self.config, self.datasets = config, datasets
         self.model_runner, self.observer = model_runner, observer
@@ -733,27 +759,24 @@ class InferencePipelineRunner:
             identity, signature, session, tokens, start, stored_bytes, saved
         )
         path.parent.mkdir(parents=True, exist_ok=True)
-        mode = "a" if path.exists() else "x"
-        with path.open(mode, encoding="utf-8", newline="") as stream:
-            writer = csv.DictWriter(stream, fieldnames=header)
-            if mode == "x":
-                writer.writeheader()
-                stream.flush()
-                os.fsync(stream.fileno())
-            if bundle is None:
-                bundle = loader.run()
-            controller = EntryController(self.observer)
-            experiment = InferenceExperiment(settings)
-            for observed in controller.run_entries(
-                entries, experiment, bundle, self.model_runner
-            ):
-                writer.writerow(
-                    ExperimentCSV.row(observed.result, observed.observations, aliases)
+        writer = GrowingCSVWriter(path, header)
+        if bundle is None:
+            bundle = loader.run()
+        ObservationMetadataPipelineRunner.write(
+            self.config, path, settings.observer, self.observer, bundle
+        )
+        controller = EntryController(self.observer)
+        experiment = InferenceExperiment(settings)
+        for observed in controller.run_entries(
+            entries, experiment, bundle, self.model_runner
+        ):
+            writer.write(
+                ExperimentCSV.row(
+                    observed.result, observed.observations, aliases, settings.observer
                 )
-                stream.flush()
-                os.fsync(stream.fileno())
-                saved[observed.result.call_id] = observed.result
-                logging.info("Saved inference call: %s", observed.result.call_id)
+            )
+            saved[observed.result.call_id] = observed.result
+            logging.info("Saved inference call: %s", observed.result.call_id)
 
     def _entries(
         self,
@@ -810,7 +833,7 @@ class QuantizationCostPipelineRunner:
         config: TopLevelConfig,
         datasets: PipelineRunner,
         model_runner: BaseModelRunner,
-        observer: BaseObserver,
+        observer: BaseCallObserver,
     ) -> None:
         self.config, self.datasets = config, datasets
         self.model_runner, self.observer = model_runner, observer
@@ -932,28 +955,27 @@ class QuantizationCostPipelineRunner:
                 self.config, HuggingFaceModelLoader()
             ).run()
             path.parent.mkdir(parents=True, exist_ok=True)
-            mode = "a" if path.exists() else "x"
-            with path.open(mode, encoding="utf-8", newline="") as stream:
-                writer = csv.DictWriter(stream, fieldnames=header)
-                if mode == "x":
-                    writer.writeheader()
-                    stream.flush()
-                    os.fsync(stream.fileno())
-                for observed in controller.run_entries(
-                    [entry], experiment, bundle, self.model_runner
-                ):
-                    if not observed.result.artifact_path.exists():
-                        raise FileNotFoundError(observed.result.artifact_path)
-                    writer.writerow(
-                        ExperimentCSV.row(
-                            observed.result, observed.observations, aliases
-                        )
+            writer = GrowingCSVWriter(path, header)
+            ObservationMetadataPipelineRunner.write(
+                self.config, path, settings.observer, self.observer, bundle
+            )
+            for observed in controller.run_entries(
+                [entry], experiment, bundle, self.model_runner
+            ):
+                if not observed.result.artifact_path.exists():
+                    raise FileNotFoundError(observed.result.artifact_path)
+                writer.write(
+                    ExperimentCSV.row(
+                        observed.result,
+                        observed.observations,
+                        aliases,
+                        settings.observer,
                     )
-                    stream.flush()
-                    os.fsync(stream.fileno())
-                    logging.info(
-                        "Saved quantization invocation: %s", observed.result.call_id
-                    )
+                )
+                logging.info(
+                    "Saved quantization invocation: %s", observed.result.call_id
+                )
+
             del bundle
 
 

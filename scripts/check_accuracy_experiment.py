@@ -37,7 +37,7 @@ class ObserverFixture:
         self.torch.mps.current_allocated_memory.return_value = 128
         self.torch.mps.driver_allocated_memory.return_value = 256
         process = MagicMock()
-        process.memory_info.return_value = SimpleNamespace(rss=100)
+        process.memory_info.return_value = SimpleNamespace(rss=100, vms=200)
         process.cpu_times.return_value = SimpleNamespace(user=1.0, system=0.5)
         process.cpu_percent.return_value = 2.5
         process.num_threads.return_value = 2

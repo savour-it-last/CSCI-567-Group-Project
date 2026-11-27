@@ -7,7 +7,8 @@ from typing import Generic, Protocol, Self, TypeVar
 
 from pydantic import BaseModel
 
-from base import BaseModelRunner, EnvironmentMetrics
+from base import BaseModelRunner
+from src.models.observation import ObservationMetrics
 from src.models.quantization import QuantizationMeasurement, QuantizationRequest
 
 
@@ -64,7 +65,21 @@ class BaseEntryExperiment(ABC, Generic[EntryT, ResultT]):
 @dataclass(frozen=True)
 class ObservedEntryResult(Generic[ResultT]):
     result: ResultT
-    observations: dict[datetime, EnvironmentMetrics]
+    observations: dict[datetime, ObservationMetrics]
+
+
+class BaseCallObserver(ABC):
+    environment_id: str
+    samples: dict[datetime, ObservationMetrics]
+
+    @abstractmethod
+    def metadata_values(self) -> dict[str, str | None]: ...
+
+    @abstractmethod
+    def start(self) -> None: ...
+
+    @abstractmethod
+    def stop(self) -> dict[datetime, ObservationMetrics]: ...
 
 
 class BaseMeasuredQuantizer(ABC):

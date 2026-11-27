@@ -217,11 +217,44 @@ experiments:
         add_special_tokens: false
         log_probability_dtype: float32
         use_cache: false
-      observer:
-        # Observation itself is mandatory. Capture start/end process snapshots
-        # and device memory. CUDA exposes true allocator peaks; MPS does not.
+      # Fixed across compared runs. All experiments below reuse this anchor;
+      # replace an alias with a mapping to intentionally override one experiment.
+      observer: &default_observer
         synchronize_device: true
         reset_cuda_peak_memory: true
+        # Best-effort seconds BETWEEN samples, independent of call duration.
+        # null = start/end only. Short calls still have boundaries + CUDA peak.
+        sampling_interval_seconds: 1.0
+        # Requested but unsupported metrics are empty with an explicit reason.
+        # error instead fails immediately, useful when requiring node sensors.
+        unavailable_metrics: record_null
+        metrics:
+          - cpu_usage
+          - process_memory
+          - process_cpu_time
+          - process_threads
+          - gpu_memory
+          - gpu_utilization
+          - gpu_memory_io
+          - gpu_temperature
+          - gpu_power
+          - gpu_clock
+        metadata:
+          hardware: true
+          software: true
+          model: true
+          source: true
+          resolved_config: true
+          # Optional declared revision for an image without a .git directory.
+          source_commit: null
+          package_versions: all  # Or an explicit list of distribution names.
+          # Only these allowlisted environment variables; never dump all secrets.
+          environment_variables: [CUDA_VISIBLE_DEVICES, TOKENIZERS_PARALLELISM, OMP_NUM_THREADS, MKL_NUM_THREADS, CUBLAS_WORKSPACE_CONFIG, PYTORCH_CUDA_ALLOC_CONF]
+        files:
+          # Metadata goes beside the result as <stem>_environment.csv.
+          # Readings themselves are flattened into the usual per-call result row.
+          # Explicit paths resolve against top_level_path.
+          environment_file: null
       # One mapping defines experiment headers AND benchmark input columns.
       output_columns: &accuracy_result_columns
         model: model
@@ -263,9 +296,7 @@ experiments:
         overflow: error
         log_probability_dtype: float32
         use_cache: false
-      observer:
-        synchronize_device: true
-        reset_cuda_peak_memory: true
+      observer: *default_observer
       output_columns: &perplexity_result_columns
         model: model
         variant: variant
@@ -302,9 +333,7 @@ experiments:
       # Our storage metric: physical matched weight-file bytes, separate from
       # parameter count. Change patterns for other artifact formats.
       storage_patterns: ["*.safetensors"]
-      observer:
-        synchronize_device: true
-        reset_cuda_peak_memory: true
+      observer: *default_observer
       output_columns: &inference_result_columns
         model: model
         variant: variant
@@ -346,9 +375,7 @@ experiments:
       # count or optimizer settings. Method-specific config comes with adapters.
       calibration_record_limit: 128
       drop_blank_text: true
-      observer:
-        synchronize_device: true
-        reset_cuda_peak_memory: true
+      observer: *default_observer
       output_columns: &quantization_result_columns
         model: model
         variant: variant

@@ -10,6 +10,7 @@ from pathlib import Path
 
 import yaml
 
+from scripts.csv_checks import CSVChecks
 from scripts.model_fixture import TinyModelFixture
 from src.models.config import TopLevelConfig
 from src.pipeline_runner import PipelineRunner
@@ -66,13 +67,12 @@ class RealPerplexityExperimentCheck:
             path.write_text(yaml.safe_dump(config.model_dump(mode="json")))
             self.invoke(path, ["experiment_perplexity"])
             first = self.read(job.output_file)
-            before = job.output_file.read_bytes()
             columns = job.output_columns
             assert len(first) == 1
             self.invoke(path, ["experiment_perplexity"])
             complete = self.read(job.output_file)
-            assert len(complete) == 2 and complete[:1] == first
-            assert job.output_file.read_bytes().startswith(before)
+            assert len(complete) == 2
+            CSVChecks.preserved(first, complete)
             assert complete[0][columns.call_id] != complete[1][columns.call_id]
             assert complete[1]["token_start"] == complete[0]["token_end"]
             for row in complete:

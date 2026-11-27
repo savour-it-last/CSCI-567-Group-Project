@@ -19,6 +19,7 @@ from base import (
     ModelOutput,
 )
 from src.models.base import (
+    BaseCallObserver,
     BaseEntryExperiment,
     EntryT,
     ModelBundle,
@@ -188,7 +189,7 @@ class Controller:
 class EntryController:
     """New experiments return one result; this controller generates over entries."""
 
-    def __init__(self, observer: BaseObserver) -> None:
+    def __init__(self, observer: BaseCallObserver) -> None:
         self.observer = observer
 
     def run_entries(

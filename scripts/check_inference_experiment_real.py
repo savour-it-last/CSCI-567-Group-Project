@@ -9,6 +9,7 @@ from pathlib import Path
 
 import yaml
 
+from scripts.csv_checks import CSVChecks
 from scripts.model_fixture import TinyModelFixture
 from src.models.config import TopLevelConfig
 from src.pipeline_runner import PipelineRunner
@@ -65,11 +66,10 @@ class RealInferenceExperimentCheck:
             path.write_text(yaml.safe_dump(config.model_dump(mode="json")))
             self.invoke(path, ["experiment_inference"])
             first = self.read(job.output_file)
-            before = job.output_file.read_bytes()
             columns = job.output_columns
             self.invoke(path, ["experiment_inference"])
             complete = self.read(job.output_file)
-            assert job.output_file.read_bytes().startswith(before)
+            CSVChecks.preserved(first, complete)
             assert len(first) == job.warmup_iterations + 2
             assert len(complete) == 2 * job.warmup_iterations + 3
             assert sum(row[columns.phase] == "profile" for row in complete) == 1

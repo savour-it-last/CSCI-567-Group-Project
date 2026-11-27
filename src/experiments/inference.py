@@ -79,6 +79,7 @@ class InferenceExperiment(BaseEntryExperiment[InferenceEntry, InferenceCallResul
                 macs=entry.macs,
                 use_cache=self.settings.use_cache,
                 synchronize_device=self.settings.observer.synchronize_device,
+                collect_gpu_peak_memory="gpu_memory" in self.settings.observer.metrics,
             ),
             TokenUsage(),
         )
