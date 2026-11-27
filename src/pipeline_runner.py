@@ -346,6 +346,7 @@ class AccuracyPipelineRunner:
                     settings,
                     signature,
                     source.prompt,
+                    source.preprocessing,
                 )
             )
             question_id = entries[0].entry_id
@@ -401,7 +402,19 @@ class AccuracyPipelineRunner:
                     mode="json"
                 ),
                 "loading": self.config.model_loading.model_dump(mode="json"),
-                "columns": source.columns.model_dump(mode="json"),
+                "columns": source.columns.model_dump(
+                    mode="json",
+                    exclude={
+                        name
+                        for name in ("context_end", "activity")
+                        if getattr(source.columns, name) is None
+                    },
+                ),
+                **(
+                    {"preprocessing": source.preprocessing}
+                    if source.preprocessing != "none"
+                    else {}
+                ),
                 **(
                     {"prompt": source.prompt.model_dump(mode="json")}
                     if source.prompt is not None

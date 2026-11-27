@@ -261,6 +261,23 @@ Set the existing benchmark aggregation to `macro` for equal subject weights or
 Prompt templates, choice display templates/separators, and display labels live in
 the dataset's `prompt` config; changes reject incompatible resume before calls.
 
+### HellaSwag selection
+
+Select `execution.dataset: hellaswag` and `run.datasets: [hellaswag]` for acquisition.
+The labeled validation split maps `ctx_a`, `ctx_b`, activity, endings, numeric-string
+label, source `ind`, and category from YAML. `preprocessing: hellaswag` selects the
+[upstream adapter](https://github.com/OpenGVLab/OmniQuant/blob/main/lm_eval/tasks/hellaswag.py):
+combine ctx_a with capitalized ctx_b, prefix the activity, replace WikiHow title
+markers, remove bracketed artifacts, and apply the original whitespace handling.
+Choices receive the same cleanup; character normalization counts the cleaned
+choice text. The dataset's prompt is simply the resulting context, without an
+ARC question/answer wrapper. Keep `strip_choices: false` to preserve the upstream
+cleanup order: bracket removal can leave whitespace after the initial strip.
+All five paper accuracy tasks now have explicit saved-data mappings and appropriate
+prompt/preprocessing behavior; source/evaluator/few-shot ambiguities remain the
+README callouts above. Select one task by its execution dataset; other task configs
+do not run or download implicitly.
+
 ## Second experiment: WikiText2 perplexity
 
 `experiment_perplexity` reads the configured text column from the original saved

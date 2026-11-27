@@ -108,13 +108,13 @@ datasets:
     data_files: null
     # The pinned original source uses a loading script with Datasets 2.20.0.
     trust_remote_code: true
-#   hellaswag:
-#     source: Rowan/hellaswag
-#     subset: null
-#     revision: main
-#     folder: hellaswag
-#     data_files: null
-#     trust_remote_code: false
+  hellaswag:
+    source: Rowan/hellaswag
+    subset: null
+    revision: 218ec52e09a7e7462a5400043bb9a69a41d06b76
+    folder: hellaswag
+    data_files: null
+    trust_remote_code: false
   wikitext2:
     source: Salesforce/wikitext
     subset: wikitext-2-raw-v1
@@ -173,6 +173,26 @@ experiments:
           choice_template: "{label}. {choice}"
           choice_separator: "\n"
           display_labels: [A, B, C, D]
+      hellaswag:
+        split: validation
+        # Upstream data-format cleanup: ctx_b.capitalize(), activity prefix,
+        # WikiHow title/bracket removal, and its original whitespace handling.
+        preprocessing: hellaswag
+        columns:
+          question: ctx_a
+          context_end: ctx_b
+          activity: activity_label
+          choices: [endings]
+          answer: label
+          choice_labels: null
+          entry_id: ind
+          category: activity_label
+        prompt:
+          # Continuation completion task: no ARC Question/Answer wrapper.
+          template: "{question}"
+          choice_template: "{choice}"
+          choice_separator: "\n"
+          display_labels: null
     execution:
       dataset: arc_easy
       # One model/variant per invocation; choose a separate output per paper run.

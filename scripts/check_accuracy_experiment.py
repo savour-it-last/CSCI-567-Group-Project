@@ -279,6 +279,41 @@ class AccuracyExperimentChecks(unittest.TestCase):
             self.run_pipeline(ScoringFixture(self.path))
         self.assertFalse(self.path.exists())
 
+    def test_hellaswag_context_and_cleanup_follow_upstream_order(self) -> None:
+        rows = [
+            {
+                "ctx_a": "someone [title] pours [noise] water.",
+                "ctx_b": "THEN STIRS",
+                "activity_label": "Making tea",
+                "endings": ["  Adds [junk] sugar.  ", "[title] Opens  door."],
+                "label": "0",
+                "ind": 42,
+            }
+        ]
+        DatasetDict({"validation": Dataset.from_list(rows)}).save_to_disk(
+            str(self.root / "datasets/hellaswag")
+        )
+        self.job.dataset = "hellaswag"
+        self.run_pipeline(ScoringFixture(self.path))
+        saved = self.saved()
+        self.assertEqual(len(saved), 2)
+        self.assertEqual(
+            saved[0]["context"], "Making tea: someone. pours water. Then stirs"
+        )
+        self.assertEqual(saved[0]["continuation"], " Adds sugar.")
+        # Upstream strips BEFORE removing brackets, leaving a leading space.
+        self.assertEqual(saved[1]["continuation"], "  Opens door.")
+        self.assertEqual(saved[1]["choice_character_count"], str(len(" Opens door.")))
+        self.assertEqual(saved[0]["entry_id"], "42")
+        self.assertEqual(saved[0]["category"], "Making tea")
+        self.path.unlink()
+        self.config.experiments.accuracy.datasets[
+            "hellaswag"
+        ].columns.context_end = None
+        with self.assertRaisesRegex(ValueError, "context_end and activity"):
+            self.run_pipeline(ScoringFixture(self.path))
+        self.assertFalse(self.path.exists())
+
     def test_omitted_limit_means_all_pending_and_zero_is_invalid(self) -> None:
         fields = self.job.model_dump()
         fields.pop("record_limit")

@@ -1,6 +1,7 @@
+import re
 from collections.abc import Generator, Mapping
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast
 
 from pydantic import BaseModel, NonNegativeInt, PositiveInt
 
@@ -24,6 +25,8 @@ class AccuracyColumns(BaseModel):
     choice_labels: str | None
     entry_id: str | None = None
     category: str | None = None
+    context_end: str | None = None
+    activity: str | None = None
 
 
 class AccuracyPromptConfig(BaseModel):
@@ -37,6 +40,7 @@ class AccuracyInputConfig(BaseModel):
     split: str
     columns: AccuracyColumns
     prompt: AccuracyPromptConfig | None = None
+    preprocessing: Literal["none", "hellaswag"] = "none"
 
 
 class AccuracyExecutionConfig(BaseModel):
@@ -124,6 +128,38 @@ class AccuracyInputValidator:
         )
 
 
+class HellaSwagPreprocessor:
+    """The upstream adapter's fixed data-format cleanup, selected explicitly in YAML."""
+
+    @staticmethod
+    def clean(text: str) -> str:
+        # Preserve the upstream order, including whitespace left by bracket removal.
+        text = text.strip().replace(" [title]", ". ")
+        return re.sub(r"\[.*?\]", "", text).replace("  ", " ")
+
+    @classmethod
+    def process(
+        cls, row: Mapping[str, object], parsed: ParsedQuestion, columns: AccuracyColumns
+    ) -> ParsedQuestion:
+        if columns.context_end is None or columns.activity is None:
+            raise ValueError(
+                "HellaSwag requires configured context_end and activity columns"
+            )
+        ending = RowUtils.read_column(row, columns.context_end)
+        activity = RowUtils.read_column(row, columns.activity)
+        if not isinstance(ending, str) or not isinstance(activity, str):
+            raise ValueError("HellaSwag context ending and activity must be text")
+        question = cls.clean(
+            activity + ": " + parsed.question + " " + ending.capitalize()
+        )
+        choices = [cls.clean(choice) for choice in parsed.choices]
+        if not question.strip() or any(not choice.strip() for choice in choices):
+            raise ValueError("HellaSwag preprocessing left empty context or choices")
+        return ParsedQuestion(
+            question=question, choices=choices, reference_choice=parsed.reference_choice
+        )
+
+
 class AccuracyChoiceEntry(RunIdentity):
     call_id: str
     entry_id: str
@@ -157,8 +193,11 @@ class AccuracyEntryBuilder:
         settings: AccuracyExecutionConfig,
         signature: str,
         prompt: AccuracyPromptConfig | None = None,
+        preprocessing: Literal["none", "hellaswag"] = "none",
     ) -> Generator[AccuracyChoiceEntry, None, None]:
         parsed = AccuracyInputValidator.parse(row, columns)
+        if preprocessing == "hellaswag":
+            parsed = HellaSwagPreprocessor.process(row, parsed, columns)
         entry_id = (
             RowUtils.read_column(row, columns.entry_id)
             if columns.entry_id is not None
