@@ -66,6 +66,7 @@ class QuantizationExperimentChecks(unittest.TestCase):
         self.job = source.execution
         self.job.repetitions = 2
         self.job.calibration_record_limit = 2
+        self.job.minimum_text_characters = 0
         self.path = self.root / self.job.output_file
         self.backend = MeasuredQuantizerFixture(self.path)
         self.bundle = ModelBundle(
@@ -90,7 +91,7 @@ class QuantizationExperimentChecks(unittest.TestCase):
     def run_pipeline(self, observer: ObserverFixture | None = None) -> int:
         selected = observer or ObserverFixture()
         with patch(
-            "src.pipeline_runner.ModelLoadingPipelineRunner.run",
+            "src.pipeline_runner.ModelLoadingPipelineRunner.load_full",
             return_value=self.bundle,
         ) as load:
             QuantizationCostPipelineRunner(
@@ -183,6 +184,7 @@ class QuantizationExperimentChecks(unittest.TestCase):
             self.run_pipeline()
 
     def test_unimplemented_backend_fails_before_loading_or_downloading(self) -> None:
+        self.job.quantizer = "not_implemented"
         self.config.run.modules = ["experiment_quantization_cost"]
         path = self.root / "config.yaml"
         path.write_text(yaml.safe_dump(self.config.model_dump(mode="json")))
@@ -194,7 +196,7 @@ class QuantizationExperimentChecks(unittest.TestCase):
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(
-            "Measured quantizer 'smoothquant' is not implemented", result.stderr
+            "Measured quantizer 'not_implemented' is not implemented", result.stderr
         )
         self.assertFalse(self.path.exists())
         self.assertFalse((self.root / "models").exists())

@@ -435,58 +435,47 @@ For accuracy, `experiments.accuracy.execution.dataset` selects one of the five
 configured tasks. No stage silently downloads inputs or executes another task.
 Add the `model` or `datasets` stage explicitly when those inputs are missing.
 
-## Quantization-cost experiment interface (backend pending)
+## Quantization-cost experiment
 
-`experiment_quantization_cost` has a typed dispatch/persistence interface and
-regression tests. **It has no registered real quantizer yet.** Selecting it from
-`run.modules` raises `NotImplementedError` before model loading or data transfer;
-it never substitutes the original dummy quantizer or fabricated cost values.
-SmoothQuant, OmniQuant, and SpinQuant implementations, quantized-checkpoint
-restoration, method-specific settings, and method environments remain separate
-modules. No real quantization-cost run has been claimed or performed here.
+`experiment_quantization_cost` dispatches a real SmoothQuant adapter. OmniQuant
+and SpinQuant still raise `NotImplementedError`; the dummy backend is never used.
+Each repetition loads a fresh full baseline, reads the configured calibration
+split/text column, filters blank/short records, and quantizes once. Pending limits,
+CSV aliases, observation settings and output/artifact paths remain configurable.
 
-`BaseMeasuredQuantizer` is the backend contract. One successful invocation must
-include calibration and optimization, publish the requested native artifact,
-and return elapsed seconds and the CUDA allocator peak from the process doing
-the quantization, plus its process ID, device, Torch version, and measurement
-scope. Your notebook runs OmniQuant/SpinQuant in child processes: the parent's
-CUDA peak is not their peak. Their future adapters must instrument the child and
-preserve model-call observations during calibration/optimization. The outer
-controller observations currently describe the host invocation only.
+SmoothQuant timing includes tokenization, activation calibration, smoothing and
+fake-W8A8 conversion, with device synchronization at its boundaries. Full-model
+loading, native artifact saving and later restoration are excluded. CUDA peak
+allocated memory includes the resident baseline plus work during that interval;
+CPU/MPS leave the peak empty. The outer observer covers the entire invocation,
+including native saving, so its elapsed time has a different explicit scope.
+These are our measurement boundaries, not a verified reproduction of unpublished
+author code. Keep them fixed across methods before reporting cost ratios.
 
-The pipeline owns raw calibration text reading, result CSV I/O, artifact path
-selection, and baseline loading. Config chooses the source split/text column,
-blank filtering, raw text-pool limit, repetition count, pending-repetition limit,
-and output/artifact paths. The raw pool limit is not a claim about a method's
-calibration token-window sample count; those algorithm settings come with each
-backend. Every repetition starts from the full baseline, never the previously
-quantized model. Model-loading time is outside backend quantization timing.
-Subprocess adapters must also establish their own loading/measurement boundary
-without leaving an unnecessary parent GPU model resident; this is part of their
-unimplemented integration, not established by the interface tests.
+The pipeline owns calibration reads, native artifact I/O and result CSV writes.
+The controller still yields one typed result with all observer readings per
+completed invocation. CSV rows are flushed/fsynced. A failed invocation has no
+completed row and retries from a fresh baseline. Completed repetitions skip model
+loading. A native artifact without its cost row warns and stops; past cost cannot
+be reconstructed. Do not overwrite or invent a measurement to fill that gap.
 
-Successful invocation measurements and host start/end observations are flushed
-and fsynced immediately. A failed invocation has no result row and is retried
-with a fresh baseline. Completed repetitions are skipped. Existing artifacts
-without saved measurements warn and stop: elapsed time for past work cannot be
-reconstructed. Inspect partial artifacts after failures or select a fresh target;
-there is no automatic deletion, overwrite, or invented measurement.
+Automatic creation through `quantize` or a selected missing quantized path uses
+the same cost experiment, observer and output CSV. It requires one repetition.
+Explicit cost-only repetitions use separate `repetition_N` artifact folders.
+Use separate result destinations when measuring independent repetitions rather
+than reusing the automatic-creation CSV.
 
 ```bash
-# Always-available interface tests; synthetic backend is test-only:
 bash scripts/smoke_quantization_experiment.sh
-# Future real stage, once a measured backend is implemented/registered:
+# Select a FULL baseline (quantized_path: null) for explicit cost repetitions:
 python -m src.pipeline_runner --config configs/acquisition.yaml --modules experiment_quantization_cost
-# Existing calculator remains usable now with genuine saved measurements:
+# Calculate from saved measurements without loading a model:
 python -m src.pipeline_runner --config configs/acquisition.yaml --modules quantization_cost
 ```
 
-Tests verify whole-invocation result persistence, fresh baseline reloads, resume,
-failed-call retry, artifact checks, config signatures, backend process provenance,
-and data-only benchmark handoff. They explicitly test failure for the absent real
-backend. Missing GPU peaks remain empty for diagnostic data; the paper benchmark
-requires them by default. No algorithm, CUDA, child-process instrumentation, or
-quantized-artifact loader is validated by these interface tests.
+Future subprocess-based adapters must measure the process actually doing the
+work and use the same shared runtime. Parent CUDA counters cannot substitute for
+child counters. Actual CUDA/child-process behavior remains unvalidated locally.
 
 ## Configurable observation within each call
 
@@ -575,8 +564,8 @@ and use boundary-only mode when intentionally measuring monitoring overhead.
 - Full datasets, the paper's full inference warmup/measurement counts, long
   collection runs, and the configured larger SmolLM-1.7B checkpoint. Current real
   production-pipeline checks use small SmolLM-135M/Qwen2.5-0.5B CPU FP16 inputs.
-- Actual quantization adapters and quantized-checkpoint restoration: these are
-  pending implementation in a separate branch, not completed GPU tests.
+- OmniQuant/SpinQuant adapters and restoration remain unimplemented. SmoothQuant
+  fake-W8A8 creation/restoration is implemented; its CUDA validation is pending.
 
 The current milestone passed 111 tests, Ruff, and strict mypy. Real small-model
 CPU runs checked accuracy, perplexity, inference, continuation, saved-data
@@ -709,8 +698,8 @@ separately.
 Model downloading/loading, shared dataset I/O, per-call accuracy/perplexity/
 inference execution, mandatory boundary observations, and all seven saved-data
 benchmark calculators are implemented. Quantization-cost dispatch/persistence
-has a tested interface, with actual method adapters and quantized-checkpoint
-restoration still pending. CUDA and Docker execution remain unverified locally.
+has a real SmoothQuant fake-W8A8 adapter and native artifact restoration.
+OmniQuant/SpinQuant remain pending. CUDA and Docker execution remain unverified locally.
 
 ### Model Links
 
@@ -1504,5 +1493,125 @@ References are 40 seconds and 400 bytes, yielding time/memory ratios (4,1), (2,2
 and (1,4). These mock values test the calculation without hardware measurements.
 All seven benchmark calculators now have local smoke scripts. Their completion
 means saved data can be analyzed. Accuracy, perplexity, inference, and boundary
-observation are now implemented separately. Real quantizer adapters, their method
-environments, and NVIDIA/container validation remain future work.
+observation are now implemented separately. SmoothQuant fake-W8A8 is implemented;
+OmniQuant/SpinQuant and NVIDIA/container validation remain future work.
+
+## Shared quantization environment
+
+SmoothQuant, OmniQuant, and SpinQuant must use one shared, pinned Docker runtime:
+the same exact Python version, CUDA toolkit/runtime, PyTorch build, Transformers,
+Accelerate, Datasets, and shared dependency versions. Do not introduce separate
+method-specific environments or install packages during pipeline execution.
+Full-model baselines used in comparisons must use this same runtime as well.
+
+The starting compatibility target comes from the notebook's Python 3.11
+environment: PyTorch 2.9.1 with CUDA 13.0 (`cu130`), Transformers 4.44.2,
+Accelerate 0.34.2, and Datasets 2.20.0. Pin the exact Python patch version,
+container base, remaining dependencies, upstream repository commits, and CUDA
+extension sources when building the shared image. Include the notebook's
+OmniQuant dtype fixes and SpinQuant checkpoint-loader fix as explicit, versioned
+compatibility patches. Build CUDA extensions against the shared stack.
+
+This is our chosen common environment, not a claim that the notebook recorded
+every dependency or already tested all methods together. SmoothQuant's original
+Colab-kernel versions were not fully recorded. Validate each method against the
+common stack; document any incompatibility before changing that stack for all
+methods. The host still needs a compatible NVIDIA driver. Shared-image builds
+and real CUDA execution remain untested until checked on the target node.
+
+Implement and test one quantization method per commit, including its saved-model
+restoration and minimal pipeline check. Record the final common versions,
+compatibility patches, and validation limits here as implementation proceeds.
+
+### SmoothQuant: first method
+
+The `quantization` Docker target starts the common runtime: Python **3.11.14**,
+CUDA toolkit **13.0.2**, Torch **2.9.1/cu130**, Transformers **4.44.2**, Accelerate
+**0.34.2**, and Datasets **2.20.0**. The CUDA base is pinned by digest and the Python
+source by SHA-256. Additional direct dependencies are pinned in
+`environment/requirements-quantization.txt`; the build records all resolved
+packages in `/opt/quantization-environment.txt`. Transitive Python dependencies
+and apt packages are not yet a complete rebuild lock; reuse the same built image
+for comparisons. Do not treat a separately resolved build as identical without
+checking its recorded environment. The local Mac checks use Python 3.11.18 and
+CPU Torch, so they do not validate this Linux/CUDA image.
+
+SmoothQuant source is pinned to
+[`c61476d`](https://github.com/mit-han-lab/smoothquant/tree/c61476d728e42ae0d8a35e7e78494edcac3237b5).
+Our versioned `environment/patches/smoothquant_qwen2.patch` adds Qwen2 decoder,
+RMSNorm, attention and MLP classes to the existing Llama-like dispatch. It does not
+change the smoothing formula or quantization functions. This is our compatibility
+extension, not upstream Qwen support or a reported paper implementation. Runtime
+checks require the pinned, patched build and reject unsupported architectures or
+conversion that leaves decoder linear layers unconverted.
+
+The notebook uses upstream `smoothquant.fake_quant`: rounded/dequantized floating
+weights and runtime activation rounding. **This is simulated W8A8, not packed
+INT8 storage or accelerated INT8 kernels.** Saved byte counts and measured
+latency/memory describe this simulation, serialization format and selected float
+dtype; they do not establish INT8 compression or acceleration. The original full
+parameter count is retained because converted weights become buffers.
+
+Keep the one YAML as the source of runtime settings:
+
+- `model_loading.quantized_path: null` selects the full baseline.
+- Set it to a model-specific folder, for example
+  `models/quantized/smollm135m/smoothquant_w8a8`, to select SmoothQuant. An existing
+  folder warns and is restored; a missing folder triggers linear full-model
+  acquisition, quantization, saving and restoration. An explicit missing full
+  `checkpoint_path` raises instead of guessing a different checkpoint.
+- `quantization.settings` holds widths, quantization granularities, BMM-input
+  quantization, alpha, tokenizer special-token behavior and max calibration length.
+  Calibration source/split/column, count, minimum stripped characters, observer
+  and cost-output paths live once in `experiments.quantization_cost`.
+- The configured 16 WikiText2 training rows, minimum 32 characters, alpha 0.5 and
+  length 128 reproduce our notebook smoke recipe, not a claim about the paper's
+  complete calibration protocol. Eight-bit widths are the only implemented
+  widths; unsupported values raise.
+- When switching from baseline to simulation, set each selected experiment's
+  `variant` and fresh output paths explicitly. Change model-specific artifact and
+  result paths when changing `run.model`. Keep the comparison protocol fixed.
+
+`src/quantizers/smoothquant.py` performs calibration/conversion in memory.
+`src/pipelines/quantization.py` owns saved state, architecture/tokenizer files and
+an `artifact.yaml` recording the recipe, model/source revisions, library versions
+and replaced layers. It publishes the complete artifact directory by rename.
+Restoration constructs the correct wrappers and strictly loads saved state; it
+needs neither calibration data nor the full checkpoint files. Config/model/recipe
+mismatches raise. Folder existence alone never certifies a valid artifact.
+A power-loss durability guarantee for directory publication is not claimed.
+
+```bash
+# Build once on the node, and use this same image for compared full/quantized runs:
+docker build --target quantization --build-arg SOURCE_COMMIT="$(git rev-parse HEAD)" -t slmquant:shared .
+# Within that runtime, after configuring paths and selecting quantized_path:
+python -m src.pipeline_runner --config configs/acquisition.yaml --modules model datasets quantize
+python -m src.pipeline_runner --config configs/acquisition.yaml --modules experiment_accuracy
+# Fast SDK-free regressions in the development environment:
+bash scripts/smoke_smoothquant.sh
+# Actual tiny seeded Llama/Qwen2 pipeline checks in the installed shared runtime:
+python -m scripts.check_smoothquant_real --tiny
+# Actual selected checkpoint on the node; uses saved source model/datasets:
+python -m scripts.check_smoothquant_real --config /path/to/config.yaml
+```
+
+The configured check uses temporary artifact/results, one pending question/window/
+measurement per invocation, and the same production CLI and benchmark modules.
+It cleans temporary outputs while retaining source checkpoints/datasets. The tiny
+check additionally compares saved/restored tensors and logits with an in-memory
+reference, then hides the full checkpoint before fresh-process experiment runs.
+Use the configured check with `device: cuda:0` to validate the target GPU. The
+`--tiny` check is deliberately CPU-only and does not substitute for that check.
+OmniQuant/SpinQuant, their patches and extensions will join this common image in
+separate method commits; no alternative Python/CUDA environment will be added.
+
+Validation for this method: all 121 SDK-free tests, Ruff lint/format, strict mypy
+and shell syntax passed. Real seeded Llama/Qwen2 tests passed reference tensor/
+logit comparisons, explicit and automatic creation, native reuse, and fresh
+restoration with the baseline/calibration folders hidden. Pinned pretrained
+SmolLM-135M and Qwen2.5-0.5B passed CPU FP16 creation, restoration, accuracy,
+perplexity, inference, per-module continuation and saved-data benchmark handoff.
+Temporary quantized checkpoints/results were removed; source downloads were
+retained. These are smoke checks, not paper results. The shared Docker build,
+CUDA execution/telemetry, MPS quantization, larger models and full research runs
+remain untested. OmniQuant/SpinQuant remain unimplemented.

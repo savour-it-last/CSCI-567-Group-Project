@@ -1,0 +1,73 @@
+--- a/smoothquant/smooth.py
++++ b/smoothquant/smooth.py
+@@ -1,6 +1,7 @@
+ import torch
+ import torch.nn as nn
+
++from transformers.models.qwen2.modeling_qwen2 import Qwen2DecoderLayer, Qwen2RMSNorm
+ from transformers.models.opt.modeling_opt import OPTDecoderLayer
+ from transformers.models.bloom.modeling_bloom import BloomBlock
+ from transformers.models.llama.modeling_llama import LlamaDecoderLayer, LlamaRMSNorm
+@@ -49,7 +50,7 @@
+ def smooth_ln_fcs_llama_like(ln, fcs, act_scales, alpha=0.5):
+     if not isinstance(fcs, list):
+         fcs = [fcs]
+-    assert isinstance(ln, (LlamaRMSNorm, MistralRMSNorm, MixtralRMSNorm))
++    assert isinstance(ln, (LlamaRMSNorm, MistralRMSNorm, MixtralRMSNorm, Qwen2RMSNorm))
+     for fc in fcs:
+         assert isinstance(fc, nn.Linear)
+         assert ln.weight.numel() == fc.in_features == act_scales.numel()
+@@ -123,7 +124,7 @@
+                 )
+                 smooth_ln_fcs(attn_ln, qkv, qkv_input_scales, alpha)
+                 smooth_ln_fcs(ffn_ln, fc1, fc1_input_scales, alpha)
+-        elif isinstance(module, (LlamaDecoderLayer, MistralDecoderLayer)):
++        elif isinstance(module, (LlamaDecoderLayer, MistralDecoderLayer, Qwen2DecoderLayer)):
+             attn_ln = module.input_layernorm  # attention forward norm
+             qkv = [
+                 module.self_attn.q_proj,
+--- a/smoothquant/fake_quant.py
++++ b/smoothquant/fake_quant.py
+@@ -183,6 +183,7 @@
+ def quantize_llama_like(
+     model, weight_quant="per_channel", act_quant="per_token", quantize_bmm_input=False
+ ):
++    from transformers.models.qwen2.modeling_qwen2 import Qwen2Attention, Qwen2MLP
+     from transformers.models.llama.modeling_llama import (
+         LlamaAttention,
+         LlamaMLP,
+@@ -194,7 +195,7 @@
+     )
+
+     for name, m in model.model.named_modules():
+-        if isinstance(m, (LlamaMLP, MistralMLP)):
++        if isinstance(m, (LlamaMLP, MistralMLP, Qwen2MLP)):
+             m.gate_proj = W8A8Linear.from_float(
+                 m.gate_proj, weight_quant=weight_quant, act_quant=act_quant
+             )
+@@ -204,7 +205,7 @@
+             m.down_proj = W8A8Linear.from_float(
+                 m.down_proj, weight_quant=weight_quant, act_quant=act_quant
+             )
+-        elif isinstance(m, (LlamaAttention, MistralAttention)):
++        elif isinstance(m, (LlamaAttention, MistralAttention, Qwen2Attention)):
+             # Her we simulate quantizing BMM inputs by quantizing the output of q_proj, k_proj, v_proj
+             m.q_proj = W8A8Linear.from_float(
+                 m.q_proj,
+@@ -314,6 +315,7 @@
+     model, weight_quant="per_channel", act_quant="per_token", quantize_bmm_input=False
+ ):
+     from transformers.models.opt.modeling_opt import OPTPreTrainedModel
++    from transformers.models.qwen2.modeling_qwen2 import Qwen2PreTrainedModel
+     from transformers.models.llama.modeling_llama import LlamaPreTrainedModel
+     from transformers.models.mistral.modeling_mistral import MistralPreTrainedModel
+     from transformers.models.mixtral.modeling_mixtral import MixtralPreTrainedModel
+@@ -326,7 +328,7 @@
+             act_quant=act_quant,
+             quantize_bmm_input=quantize_bmm_input,
+         )
+-    elif isinstance(model, (LlamaPreTrainedModel, MistralPreTrainedModel)):
++    elif isinstance(model, (LlamaPreTrainedModel, MistralPreTrainedModel, Qwen2PreTrainedModel)):
+         return quantize_llama_like(
+             model,
+             weight_quant=weight_quant,

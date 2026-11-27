@@ -1,0 +1,9 @@
+# One common environment for baselines and all quantization methods.
+-r requirements-model-loading.txt
+# Versions compatible with the notebook's Transformers 4.44.2 stack.
+tokenizers==0.19.1
+numpy==1.26.4
+safetensors==0.4.5
+sentencepiece==0.2.1
+# Pinned SmoothQuant source and its Qwen2 dispatch patch are installed at build time.
+# Extend THIS shared stack for OmniQuant/SpinQuant in their own commits.

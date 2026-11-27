@@ -28,6 +28,7 @@ class QuantizationCostExecutionConfig(BaseModel):
     repetitions: PositiveInt
     calibration_record_limit: PositiveInt | None
     drop_blank_text: bool
+    minimum_text_characters: NonNegativeInt = 0
     observer: ObservationSettings
     output_columns: QuantizationCostInputColumns
 

@@ -13,6 +13,7 @@ from src.benchmarks.slmq_quant import QuantizationScoreConfig
 from src.datasets.datasets import DatasetConfig
 from src.experiments.experiments import ExperimentsConfig
 from src.models.model_loader import ModelLoadingConfig
+from src.quantizers.smoothquant import SmoothQuantConfig
 
 
 class PathsConfig(BaseModel):
@@ -30,6 +31,7 @@ class ModelConfig(BaseModel):
 PipelineModule = Literal[
     "model",
     "load",
+    "quantize",
     "datasets",
     "verify",
     "experiment_accuracy",
@@ -66,6 +68,7 @@ class BenchmarkConfig(BaseModel):
 
 
 class TopLevelConfig(BaseModel):
+    quantization: SmoothQuantConfig | None = None
     top_level_path: Path
     paths: PathsConfig
     run: RunConfig
