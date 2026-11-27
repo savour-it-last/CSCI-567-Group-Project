@@ -48,6 +48,7 @@ class AcquisitionChecks(unittest.TestCase):
                 """
 top_level_path: .
 benchmarks: null
+model_loading: null
 paths:
   datasets: datasets
   full_models: models/full

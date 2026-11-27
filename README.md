@@ -39,6 +39,28 @@ Each calculator also has a `scripts/smoke_*.sh` check.
 Model execution, quantization, mandatory observation, and GPU setup remain later
 experiment work. Paper interpretation differences are documented below.
 
+## Full-checkpoint model loading
+
+`HuggingFaceModelLoader` loads SmolLM and Qwen through the same AutoModel/Tokenizer
+API and returns a typed bundle. `model_loading` in the single YAML specifies all
+loading options. A null checkpoint path selects the downloaded full model for
+`run.model`; an explicit path can select another full Hugging Face export. Full
+fine-tuned exports need no separate loader, but no fine-tuning stage is added.
+Adapters and the paper's quantized method checkpoints are not supported here.
+
+`bash scripts/smoke_model_loading.sh` runs local SDK-mock tests without Torch or
+weights. `bash scripts/run.sh --config configs/acquisition.yaml --modules model load`
+downloads the selected checkpoint if absent, then loads it when the optional model
+SDK dependencies are installed. `--modules load` alone expects saved directories
+and raises if they are missing; it does not backtrack or repair downloads.
+
+The example preserves FP16 baseline weights but selects CPU for a Mac load-only
+check. Set `device: cuda:0` on the node. The paper used A800 GPUs; CPU loading is
+not a reproduction of GPU performance. Attention backend and loader API options
+are our explicit choices because the paper does not specify them. Loading sets
+evaluation mode and performs no forward pass, generation, quantization, or
+observation. Observation will be mandatory when experiments are implemented.
+
 ## Architecture
 
 The following diagram translates the Excalidraw architecture into Mermaid.

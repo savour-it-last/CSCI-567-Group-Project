@@ -1,6 +1,5 @@
-# FIRST-MODULE CONFIG ONLY: acquisition and experiment input verification.
-# Quantizer settings and execution settings are added with those implementations;
-# this file does not pretend to configure inference that is not implemented yet.
+# Single config for acquisition, checkpoint loading, and data-only benchmarks.
+# Quantization and model-call settings are added with those implementations.
 
 # Local download check: keep all artifacts under the repo's ignored work/data.
 # Both local Python and the Docker bind mount use this same relative layout.
@@ -15,6 +14,30 @@ paths:
 run:
   # Changes when switching models. Only this model is downloaded per invocation.
   model: smollm135m
+
+# Shared by SmolLM and Qwen HF checkpoints; model architecture comes from config.json.
+model_loading:
+  # null selects paths.full_models / models[run.model].folder under top_level_path.
+  # An explicit path can instead select another FULL HF export. It is not a .pt/
+  # .pth method checkpoint and does not invent a separate fine-tuning stage.
+  checkpoint_path: null
+  # null loads tokenizer files from the selected checkpoint directory.
+  tokenizer_path: null
+  # LOCAL LOAD-ONLY CHECK on the Mac. Set cuda:0 on the NVIDIA node;
+  # the paper used A800 GPUs. CPU loading is not a paper benchmark result.
+  device: cpu
+  # This is what they did: FP16 baseline. Keep fixed across paper baseline runs.
+  dtype: float16
+  # Our explicit loading choices; the paper does not report these API options.
+  # Use previously downloaded files; acquisition stays a separate pipeline step.
+  local_files_only: true
+  trust_remote_code: false
+  low_cpu_mem_usage: true
+  use_fast_tokenizer: true
+  use_safetensors: true
+  # The paper does not identify the attention backend. Keep our choice explicit;
+  # quantized runners may need their own architecture-specific reconstruction.
+  attention_implementation: eager
 
 models:
   # Paper: the main tables name these first two model sizes.
