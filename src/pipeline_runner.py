@@ -3,13 +3,15 @@ from __future__ import annotations
 import argparse
 import csv
 import logging
+from collections.abc import Generator
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import yaml
 
 from base import BaseBenchmark
 from src.benchmarks.accuracy import AccuracyInput, AccuracyRecord
+from src.benchmarks.perplexity import PerplexityInput, PerplexityRecord
 from src.experiments.multiple_choice import AccuracyInputValidator
 from src.experiments.text import TextInputValidator
 from src.models.config import TopLevelConfig
@@ -128,16 +130,12 @@ class BenchmarkPipelineRunner:
         self.config = config
         self.benchmark = benchmark
 
-    def run_accuracy(self) -> None:
+    def _output_path(self, output_file: Path) -> Path | None:
         stage = self.config.benchmarks
         if stage is None:
-            raise ValueError(
-                "Accuracy benchmarking requires the benchmarks config section"
-            )
-        config = stage.accuracy
-        source = PathUtils.resolve(self.config.top_level_path, stage.input_path)
+            raise ValueError("Benchmarking requires the benchmarks config section")
         destination = PathUtils.resolve(
-            self.config.top_level_path, stage.output_path / config.output_file
+            self.config.top_level_path, stage.output_path / output_file
         )
         if destination.exists():
             if not stage.skip_existing_outputs:
@@ -145,34 +143,70 @@ class BenchmarkPipelineRunner:
             logging.warning(
                 "Benchmark output already exists; skipping: %s", destination
             )
-            return
+            return None
         if destination.suffix.lower() != ".csv":
             raise ValueError("Benchmark output_file must end in .csv")
-        if not config.input_files:
-            raise ValueError("Accuracy requires input_files")
+        return destination
 
-        columns: dict[str, str] = config.columns.model_dump()
-        records: list[AccuracyRecord] = []
-        for filename in config.input_files:
+    def _read_rows(
+        self, input_files: list[Path], columns: dict[str, str]
+    ) -> Generator[dict[str, object], None, None]:
+        stage = self.config.benchmarks
+        if stage is None:
+            raise ValueError("Benchmarking requires the benchmarks config section")
+        if not input_files:
+            raise ValueError("Benchmark requires input_files")
+        source = PathUtils.resolve(self.config.top_level_path, stage.input_path)
+        for filename in input_files:
             path = PathUtils.resolve(source, filename)
             if path.suffix.lower() != ".csv":
-                raise ValueError("Accuracy input files must end in .csv")
+                raise ValueError("Benchmark input files must end in .csv")
             with path.open(encoding="utf-8", newline="") as stream:
                 reader = csv.DictReader(stream)
                 ColumnUtils.validate_headers(reader.fieldnames, columns.values())
                 for row in reader:
-                    records.append(
-                        AccuracyRecord.model_validate(ColumnUtils.map_row(row, columns))
-                    )
-        rows = list(self.benchmark.run(AccuracyInput(config=config, records=records)))
+                    yield ColumnUtils.map_row(row, columns)
+
+    @staticmethod
+    def _write_results(destination: Path, rows: list[dict[str, Any]]) -> None:
         if not rows:
-            raise ValueError("Accuracy benchmark returned no results")
+            raise ValueError("Benchmark returned no results")
         destination.parent.mkdir(parents=True, exist_ok=True)
         # Exclusive creation also prevents accidental overwrite between checks.
         with destination.open("x", encoding="utf-8", newline="") as stream:
             writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
             writer.writeheader()
             writer.writerows(rows)
+
+    def run_accuracy(self) -> None:
+        stage = self.config.benchmarks
+        if stage is None or stage.accuracy is None:
+            raise ValueError("Accuracy benchmarking requires benchmarks.accuracy")
+        config = stage.accuracy
+        destination = self._output_path(config.output_file)
+        if destination is None:
+            return
+        records = [
+            AccuracyRecord.model_validate(row)
+            for row in self._read_rows(config.input_files, config.columns.model_dump())
+        ]
+        rows = list(self.benchmark.run(AccuracyInput(config=config, records=records)))
+        self._write_results(destination, rows)
+
+    def run_perplexity(self) -> None:
+        stage = self.config.benchmarks
+        if stage is None or stage.perplexity is None:
+            raise ValueError("Perplexity benchmarking requires benchmarks.perplexity")
+        config = stage.perplexity
+        destination = self._output_path(config.output_file)
+        if destination is None:
+            return
+        records = [
+            PerplexityRecord.model_validate(row)
+            for row in self._read_rows(config.input_files, config.columns.model_dump())
+        ]
+        rows = list(self.benchmark.run(PerplexityInput(config=config, records=records)))
+        self._write_results(destination, rows)
 
 
 class PipelineCLI:
@@ -184,7 +218,7 @@ class PipelineCLI:
         parser.add_argument(
             "--modules",
             nargs="+",
-            choices=["model", "datasets", "verify", "accuracy"],
+            choices=["model", "datasets", "verify", "accuracy", "perplexity"],
             required=True,
         )
         arguments = parser.parse_args()
@@ -204,6 +238,13 @@ class PipelineCLI:
                 config, benchmark_menu["accuracy"]
             )
             benchmark_runner.run_accuracy()
+        if "perplexity" in arguments.modules:
+            from src.factories.benchmarks import benchmark_menu
+
+            benchmark_runner = BenchmarkPipelineRunner(
+                config, benchmark_menu["perplexity"]
+            )
+            benchmark_runner.run_perplexity()
 
 
 if __name__ == "__main__":

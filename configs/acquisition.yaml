@@ -143,7 +143,7 @@ experiments:
     text_column: text
 
 
-# Accuracy benchmarking reads data only: no model/dataset download is required.
+# Benchmarking reads saved data only: no model/dataset download is required.
 # Input files use the SAME saved-call schema for mocks and actual LLM outputs.
 benchmarks:
   input_path: results
@@ -183,3 +183,28 @@ benchmarks:
       score_scale: 100
       # Changes with the baseline run name. null disables baseline comparison.
       baseline_variant: fp16
+  perplexity:
+    # This is what they did: report WikiText2 perplexity for each model/variant.
+    # Saved per-call loss records are OUR interface, not an author-specified schema.
+    input_files: [perplexity.csv]
+    output_file: perplexity.csv
+    columns:
+      # These mappings change if the experiment producer changes its CSV headers.
+      model: model
+      variant: variant
+      dataset: dataset
+      split: split
+      protocol_id: protocol_id
+      call_id: call_id
+      entry_id: entry_id
+      negative_log_likelihood_sum: nll_sum
+      scored_tokens: target_token_count
+    params:
+      # Natural-log loss is used by upstream PyTorch cross-entropy. Keep fixed
+      # across compared runs. Set '2' ONLY if saved losses are measured in bits.
+      log_base: e
+      # OUR explicit corpus reduction: exp(sum NLL / sum scored targets).
+      # mean_window instead averages each window's mean NLL before exponentiating.
+      # They agree for equal target counts (as in full fixed-size OmniQuant windows).
+      # The paper does not specify its exact window/stride/remainder policy.
+      aggregation: token_weighted

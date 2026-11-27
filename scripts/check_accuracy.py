@@ -212,7 +212,9 @@ class AccuracyChecks(unittest.TestCase):
                 output_path=Path("benchmarks"),
                 skip_existing_outputs=True,
                 accuracy=self.config(),
+                perplexity=None,
             )
+            assert stage.accuracy is not None
             pipeline_config = PipelineRunner.read_config(
                 Path(__file__).resolve().parents[1] / "configs/acquisition.yaml"
             )

@@ -123,9 +123,10 @@ controller wiring using synthetic results. The dummy experiment currently
 yields results without invoking the model runner; the runner can be exercised
 separately.
 
-Actual model inference, quantization, system sampling, and benchmark calculations
-still need implementation. Model downloading, shared dataset loading/saving, and
-input preflight validation are implemented in the acquisition module below.
+Actual model inference, quantization, and system sampling still need
+implementation. Model downloading, shared dataset loading/saving, input preflight
+validation, and accuracy/perplexity calculations from saved CSVs are implemented.
+The other paper benchmark calculations remain on the checklist below.
 
 ### Model Links
 
@@ -444,11 +445,12 @@ This deliberately exercises the scoring choice; it is not a model-quality claim.
 ### Remaining paper benchmark checklist
 
 Implement and test these incrementally, with one focused experiment commit at a
-time (accuracy is the current change):
+time:
 
 - [x] Accuracy calculations shared by MMLU, ARC-Easy, ARC-Challenge, PIQA, and
   HellaSwag. Each task still needs its actual saved experiment outputs.
-- [ ] WikiText2 perplexity.
+- [x] WikiText2 perplexity calculator from saved per-window losses and counts.
+  Actual model scoring remains to be implemented.
 - [ ] Inference throughput/timing, peak GPU memory, model storage, and MAC reports.
 - [ ] Quantization time and peak GPU memory reports.
 - [ ] SLMQ_perf, SLMQ_infer, and SLMQ_quant aggregate scores, with explicit
@@ -456,3 +458,71 @@ time (accuracy is the current change):
 
 A completed calculator is not evidence that the corresponding model experiment
 has been run. Mock fixtures validate calculations only.
+
+
+### Perplexity from saved experiment outputs
+
+Run the CPU-only smoke test with `bash scripts/smoke_perplexity.sh`. It uses the
+production factory, typed records, CSV reader/writer, and CLI; no LLM is loaded.
+To inspect its synthetic example manually:
+
+```bash
+mkdir -p work/data/results
+cp tests/fixtures/perplexity.csv work/data/results/perplexity.csv
+bash scripts/run.sh --config configs/acquisition.yaml --modules perplexity
+# Output: work/data/benchmarks/perplexity.csv
+# With BOTH saved input CSVs available, select both calculators:
+bash scripts/run.sh --config configs/acquisition.yaml --modules accuracy perplexity
+```
+
+`benchmarks.perplexity` declares input files, output file, every source column
+mapping, and calculation parameters in the same YAML config. Each benchmark block
+can be `null` when unused; requesting that module then raises a configuration error.
+Existing outputs warn and skip when `skip_existing_outputs` is true; otherwise
+existing outputs raise. Calculators do not open files or call models.
+
+The experiment producer must save **one row per text-window scoring call** with:
+
+```csv
+model,variant,dataset,split,protocol_id,call_id,entry_id,nll_sum,target_token_count
+smollm135m,fp16,wikitext2,test,synthetic_windows_v1,window:0,window_0,2,2
+smollm135m,fp16,wikitext2,test,synthetic_windows_v1,window:1,window_1,12,6
+```
+
+These header names are examples, all mapped in YAML. `nll_sum` is the **summed**
+negative log likelihood over scored target tokens, not mean loss or perplexity.
+`target_token_count` excludes masked/padding targets and unscored context. For a
+shifted causal loss this is the number of actual predicted targets, not the input
+sequence length. `entry_id` identifies the text window; IDs must be unique within
+one model/variant/dataset/split/protocol. Additional measurements may be saved in
+extra columns. Different run identities are summarized independently, including
+when supplied in separate files. This is our storage interface, not a format
+prescribed by the paper.
+
+For `aggregation: token_weighted`, compute total NLL / total scored targets, then
+exponentiate. The example gives `exp(14/8) = 5.754602676…`. The second synthetic
+variant gives `exp(22/8) = 15.642631884…`. The output reports run identity, log
+base, aggregation, window count, scored-token count, total NLL, mean NLL, and
+perplexity. Those counts describe the supplied records; they do not certify a
+complete dataset evaluation. Duplicate calls/windows, invalid counts, negative
+or nonfinite losses, and numeric overflow raise without dropping records.
+
+`log_base: e` expects natural-log losses, as produced by PyTorch cross-entropy;
+`'2'` expects losses already measured in bits and uses base-two exponentiation.
+Changing this flag does not convert the saved losses. `mean_window` instead
+averages window mean losses before exponentiating (not window perplexities).
+For unequal target counts it differs from the configured corpus reduction.
+
+Source distinction: [SLMQuant](https://arxiv.org/html/2511.13023v1) reports WikiText2
+perplexity without specifying the exact window/stride/remainder policy. The
+[upstream OmniQuant evaluator](https://github.com/OpenGVLab/OmniQuant/blob/main/main.py#L107-L135)
+uses fixed-size nonoverlapping windows, shifted targets, mean cross-entropy times
+sequence length, then divides by the full window count times sequence length.
+For a complete evaluation with equal target counts this gives the same result
+as either reduction here. Its limited-loop denominator should not be inferred
+as our policy for partial saved records. We do not claim to reproduce an
+unidentified SLMQuant evaluator revision. When building the experiment producer,
+window length, stride, remainder handling, masking, tokenizer revision, and loss
+units must be explicit and represented by `protocol_id`; do not silently mix
+records from different evaluation setups. This module only summarizes saved
+measurements and does not choose tokenization or construct windows.
