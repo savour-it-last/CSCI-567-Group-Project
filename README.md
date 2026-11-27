@@ -36,8 +36,9 @@ for example.
 Local checks: `bash scripts/smoke_all.sh` runs all tests, Ruff, strict mypy, and
 shell syntax checks. The Docker development target uses the same entry point.
 Each calculator also has a `scripts/smoke_*.sh` check.
-Model execution, quantization, mandatory observation, and GPU setup remain later
-experiment work. Paper interpretation differences are documented below.
+The first accuracy experiment now produces observed per-choice CSV rows (below).
+Quantization, remaining experiments, and node GPU validation remain future work.
+Paper interpretation differences are documented below.
 
 ## Full-checkpoint model loading
 
@@ -59,7 +60,7 @@ check. Set `device: cuda:0` on the node. The paper used A800 GPUs; CPU loading i
 not a reproduction of GPU performance. Attention backend and loader API options
 are our explicit choices because the paper does not specify them. Loading sets
 evaluation mode and performs no forward pass, generation, quantization, or
-observation. Observation will be mandatory when experiments are implemented.
+observation. The accuracy experiment below wraps its forward calls in observation.
 
 ### Model-loading dependencies and real smoke check
 
@@ -108,7 +109,7 @@ It inherits the pipeline CLI entry point. Mount the configured saved models and
 config, then pass `--config ... --modules load`. The real check is also available
 by overriding the entry point with `--entrypoint python` and passing
 `-m scripts.check_model_loading_real --config ...`. These images support plain
-checkpoint loading; they do not include the notebook's method repositories,
+checkpoint loading and the first accuracy experiment; they do not include the notebook's method repositories,
 Hadamard build, or quantizer patches. The development image still runs the full
 mock/benchmark suite without installing Torch. Docker image builds and CUDA
 loading remain unverified on this Mac, where Docker/CUDA are unavailable.
@@ -134,6 +135,78 @@ Not yet verified:
 Quantized method-checkpoint restoration, adapter loading, formal experiments,
 and mandatory environment observation are outside this branch's implemented
 scope. They must not be inferred from this loading milestone.
+
+## First experiment: multiple-choice accuracy
+
+The new `experiment_accuracy` stage runs one model/variant and reads the shared
+saved dataset. The active example is ARC-Easy, test split. Each choice is one
+teacher-forced likelihood call, not generated answer text. The experiment returns
+one typed result; `EntryController` generates results, and `AccuracyPipelineRunner`
+writes each score plus observations immediately using CSV, flush, and fsync.
+The existing `accuracy` stage reads that same file for inexpensive calculations.
+No intermediary dataset copy or handoff of experiment outputs in memory is needed.
+
+All settings live under `experiments.accuracy.execution` in the single YAML:
+
+- `record_limit: 1` processes one **pending question**, including all missing
+  choices. Omit it or use `null` to process all pending questions. Completed
+  questions do not consume the limit.
+- `skip_completed_calls: true` reads stable `entry_id:choice:index` call IDs from
+  the output CSV. Restarting skips saved calls and retries missing ones. False
+  raises if the destination exists; it never overwrites results.
+- Input column mappings identify question, choices, labels, answer, and optional
+  question ID/category. With no ID column, the immutable source row ordinal is used.
+  Output score columns share a YAML anchor with the accuracy benchmark mapping.
+- Prompt, continuation prefix, tokenization, context cap/truncation, score dtype,
+  and observation settings are explicit. Keep them fixed across compared runs.
+  Change model/variant and output path for another run; each CSV belongs to one run.
+
+A saved configuration/data fingerprint rejects changed scoring, model settings,
+or dataset contents before further calls. It excludes the record limit, allowing
+one-question smoke tests to expand to a full run. Saved model artifacts must remain
+immutable: checkpoint contents are not hashed. Resume assumes one writer per file.
+Malformed/truncated CSVs raise for inspection; there is no automatic repair or
+silent loss of earlier calls. An interrupted call without a complete row is retried.
+
+The configured ARC prompt (`Question: ...\nAnswer:`), leading continuation space,
+and separate context/choice encoding follow the upstream
+[OmniQuant ARC adapter](https://github.com/OpenGVLab/OmniQuant/blob/main/lm_eval/tasks/arc.py)
+and [likelihood implementation](https://github.com/OpenGVLab/OmniQuant/blob/main/lm_eval/base.py).
+Character normalization excludes the added leading space. The
+[paper](https://arxiv.org/html/2511.13023v1) does not pin its evaluator revision or
+complete prompt/few-shot settings: our zero-shot protocol and 2048-token input cap
+are explicit choices, not a claim of exact reproduction. ARC-Challenge can reuse
+this question format; faithful adapters for other task formats are still pending.
+
+```bash
+# SDK-free mocks, live persistence, interruption/resume, and static checks:
+bash scripts/smoke_accuracy_experiment.sh
+# With the optional model runtime installed: real tiny Qwen2 CPU forwards,
+# known uniform-logit scores, resume, and production benchmark handoff:
+bash scripts/smoke_accuracy_experiment.sh --tiny
+# Node: set model_loading.device, paths, and record_limit: 1 in the YAML.
+# Download missing inputs explicitly first (existing folders warn and skip):
+bash scripts/run.sh --config configs/acquisition.yaml --modules model datasets
+bash scripts/smoke_accuracy_experiment.sh --real --config configs/acquisition.yaml
+# Compute metrics from the saved CSV, without a model:
+bash scripts/run.sh --config configs/acquisition.yaml --modules accuracy
+```
+
+Validation: 78 local tests, Ruff lint/format, strict mypy, and shell syntax checks
+pass. The real tiny CPU forward/oracle, resume, and benchmark handoff also pass.
+
+The tiny check creates temporary zero-weight models and synthetic source questions,
+then deletes its artifacts. It is a correctness test, not a model-accuracy result.
+The Docker `model_loading` target includes the real smoke helper; override its
+entry point with `python -m scripts.check_accuracy_experiment_real --config ...`
+(using Docker's `--entrypoint python` before the image). A benchmark output that
+already exists retains the existing warn-and-skip behavior; choose a new report
+path when recalculating after more calls, or explicitly remove the old report.
+
+CUDA forwards, CUDA observation APIs, container execution, and full pretrained
+accuracy runs remain unverified. Local validation uses mocked devices and a real
+tiny CPU model; it does not establish paper or node performance. Perplexity,
+inference, and quantization experiments are not added in this commit.
 
 ## Architecture
 
@@ -197,13 +270,18 @@ is the same.
 
 ### Run Records and Measurements
 
-**Requirement for later experiment implementation:** every model run must
-capture environment observations, regardless of experiment or model variant.
-The observer is not implemented; only the interface and dummy skeleton exist.
-Implement it when building experiments, outside this benchmark-only work.
-Observation will be mandatory, with sampling settings configurable, and saved
-measurements linked to the corresponding call/run identity. Benchmarks only read
-saved measurements; they do not collect observations or invent missing data.
+Every actual accuracy model call captures mandatory start/end environment
+observations through `EnvironmentObserver`. The pipeline flattens these samples
+into the same CSV row as the typed score. CPU process RSS/time/threads and
+available device allocation counters are recorded. CUDA exposes allocated,
+reserved, and peak allocated bytes; MPS exposes current and driver allocation,
+with peak left empty. GPU utilization is unmeasured and stays empty. These are
+boundary snapshots, not a continuous trace or a CPU peak-memory measurement.
+Device synchronization and CUDA peak reset are explicit YAML settings.
+Benchmarks only read saved measurements.
+
+The original dummy controller example below illustrates its in-memory shape;
+the production accuracy path uses stable `call_id` values and CSV serialization.
 
 Each yielded experiment result receives one unique `run_id`. All observer
 measurements collected during that run are attached to the same record:
@@ -228,10 +306,8 @@ One output with five observer readings produces **one result record containing
 five measurements**, all associated with the same run ID. The controller
 attaches however many measurements the observer returns.
 
-**Note:** This is the current in-memory representation and can change later.
-For example, measurements could be saved as separate rows linked by `run_id`.
-The file format and serialization of timestamps and metric objects are still
-to be decided.
+**Note:** This example belongs to the legacy dummy flow. Production accuracy
+uses one CSV row per choice call, including its start/end timestamps and metrics.
 
 ### Current Status
 

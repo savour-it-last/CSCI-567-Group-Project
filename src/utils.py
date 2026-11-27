@@ -1,6 +1,9 @@
 from collections.abc import Iterable, Mapping
+from hashlib import sha256
 from pathlib import Path
 from typing import cast
+
+import yaml
 
 
 class PathUtils:
@@ -47,3 +50,11 @@ class ColumnUtils:
         row: Mapping[str, object], columns: Mapping[str, str]
     ) -> dict[str, object]:
         return {role: row[column] for role, column in columns.items()}
+
+
+class SignatureUtils:
+    @staticmethod
+    def digest(settings: Mapping[str, object]) -> str:
+        return sha256(
+            yaml.safe_dump(dict(settings), sort_keys=True).encode()
+        ).hexdigest()

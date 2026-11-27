@@ -3,13 +3,16 @@ from __future__ import annotations
 import argparse
 import csv
 import logging
-from collections.abc import Generator
+import os
+from collections.abc import Generator, Mapping
+from datetime import datetime
+from itertools import chain
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import yaml
 
-from base import BaseBenchmark
+from base import BaseBenchmark, BaseModelRunner, BaseObserver, EnvironmentMetrics
 from src.benchmarks.accuracy import AccuracyInput, AccuracyRecord
 from src.benchmarks.inference import InferenceInput, InferenceRecord
 from src.benchmarks.perplexity import PerplexityInput, PerplexityRecord
@@ -24,12 +27,21 @@ from src.benchmarks.slmq_perf import (
     PerformanceRecord,
 )
 from src.benchmarks.slmq_quant import QuantizationScoreInput, QuantizationScoreRecord
-from src.experiments.multiple_choice import AccuracyInputValidator
+from src.controller import EntryController
+from src.experiments.multiple_choice import (
+    AccuracyCallResult,
+    AccuracyChoiceEntry,
+    AccuracyEntryBuilder,
+    AccuracyExecutionConfig,
+    AccuracyInputValidator,
+)
 from src.experiments.text import TextInputValidator
 from src.models.base import ModelBundle
+from src.models.benchmark import RunIdentity
 from src.models.config import TopLevelConfig
 from src.models.model_loader import HuggingFaceModelLoader
-from src.utils import ColumnUtils, PathUtils, RowUtils
+from src.observers.environment import EnvironmentObserver, ObservationMetrics
+from src.utils import ColumnUtils, PathUtils, RowUtils, SignatureUtils
 
 if TYPE_CHECKING:
     from datasets import Dataset
@@ -168,6 +180,232 @@ class ModelLoadingPipelineRunner:
                     f"Expected a Hugging Face checkpoint directory: {path}"
                 )
         return self.loader.load(checkpoint, tokenizer, settings)
+
+
+class AccuracyPipelineRunner:
+    """Own dataset/result I/O and resume state; persist each successful call."""
+
+    def __init__(
+        self,
+        config: TopLevelConfig,
+        datasets: PipelineRunner,
+        model_runner: BaseModelRunner,
+        observer: BaseObserver,
+    ) -> None:
+        self.config = config
+        self.datasets = datasets
+        self.model_runner = model_runner
+        self.observer = observer
+
+    @staticmethod
+    def _header(aliases: dict[str, str]) -> list[str]:
+        fields = [aliases.get(name, name) for name in AccuracyCallResult.model_fields]
+        for phase in ("start", "end"):
+            fields.append(f"{phase}_timestamp")
+            fields.extend(
+                f"{phase}_{name}"
+                for name in ObservationMetrics.model_fields
+                if name != "phase"
+            )
+        ColumnUtils.validate_headers(fields, [])
+        if any(not name for name in fields):
+            raise ValueError("Output column names must be nonempty")
+        return fields
+
+    @staticmethod
+    def _saved(
+        path: Path, aliases: dict[str, str], header: list[str], signature: str
+    ) -> dict[str, AccuracyCallResult]:
+        saved: dict[str, AccuracyCallResult] = {}
+        if not path.exists():
+            return saved
+        with path.open("rb") as raw:
+            if raw.seek(0, os.SEEK_END) == 0:
+                raise ValueError("Saved experiment CSV is empty")
+            raw.seek(-1, os.SEEK_END)
+            if raw.read(1) != b"\n":
+                raise ValueError(
+                    "Saved CSV has an incomplete tail; inspect it before resuming"
+                )
+        with path.open(encoding="utf-8", newline="") as stream:
+            reader = csv.DictReader(stream, strict=True)
+            ColumnUtils.validate_headers(reader.fieldnames, header)
+            if reader.fieldnames != header:
+                raise ValueError("Existing experiment CSV schema differs")
+            for row in reader:
+                if None in row or any(value is None for value in row.values()):
+                    raise ValueError("Malformed or incomplete saved experiment CSV row")
+                mapped = {
+                    name: row[aliases.get(name, name)]
+                    for name in AccuracyCallResult.model_fields
+                }
+                result = AccuracyCallResult.model_validate(mapped)
+                if result.run_signature != signature:
+                    raise ValueError(
+                        "Saved run settings or dataset differ; use a new output file"
+                    )
+                if result.call_id in saved:
+                    raise ValueError(f"Duplicate saved call ID: {result.call_id}")
+                saved[result.call_id] = result
+        return saved
+
+    def _pending(
+        self,
+        dataset: Dataset,
+        settings: AccuracyExecutionConfig,
+        saved: dict[str, AccuracyCallResult],
+        signature: str,
+    ) -> Generator[AccuracyChoiceEntry, None, None]:
+        source = self.config.experiments.accuracy.datasets[settings.dataset]
+        identity = RunIdentity(
+            model=self.config.run.model,
+            variant=settings.variant,
+            dataset=settings.dataset,
+            split=source.split,
+            protocol_id=settings.protocol_id,
+        )
+        processed = 0
+        seen: set[str] = set()
+        for ordinal in range(len(dataset)):
+            if settings.record_limit is not None and processed >= settings.record_limit:
+                return
+            raw = dataset[ordinal]
+            if not isinstance(raw, Mapping):
+                raise TypeError("Expected a dataset row mapping")
+            entries = list(
+                AccuracyEntryBuilder.choices(
+                    cast(Mapping[str, object], raw),
+                    ordinal,
+                    identity,
+                    source.columns,
+                    settings,
+                    signature,
+                )
+            )
+            question_id = entries[0].entry_id
+            if question_id in seen:
+                raise ValueError(f"Duplicate source question ID: {question_id}")
+            seen.add(question_id)
+            for entry in entries:
+                if entry.call_id in saved:
+                    previous = saved[entry.call_id]
+                    if any(
+                        getattr(previous, name) != value
+                        for name, value in entry.model_dump(
+                            exclude={"choice_text"}
+                        ).items()
+                    ) or previous.choice_characters != len(entry.choice_text):
+                        raise ValueError(
+                            f"Saved call does not match source entry: {entry.call_id}"
+                        )
+            pending = [entry for entry in entries if entry.call_id not in saved]
+            if not pending:
+                logging.warning("Question already complete; skipping: %s", question_id)
+                continue
+            processed += 1
+            for entry in entries:
+                if entry.call_id in saved:
+                    logging.warning(
+                        "Choice call already saved; skipping: %s", entry.call_id
+                    )
+                    continue
+                yield entry
+
+    @staticmethod
+    def _row(
+        result: AccuracyCallResult,
+        observations: dict[datetime, EnvironmentMetrics],
+        aliases: dict[str, str],
+    ) -> dict[str, object]:
+        row: dict[str, object] = {
+            aliases.get(name, name): value
+            for name, value in result.model_dump().items()
+        }
+        phases: set[str] = set()
+        for timestamp, observation in observations.items():
+            values = observation.model_dump()
+            phase = values.pop("phase", None)
+            if phase not in {"start", "end"} or phase in phases:
+                raise ValueError(
+                    "Expected unique start/end observations for every call"
+                )
+            phases.add(phase)
+            row[f"{phase}_timestamp"] = timestamp.isoformat()
+            row.update({f"{phase}_{name}": value for name, value in values.items()})
+        if phases != {"start", "end"}:
+            raise ValueError("Every call requires start and end observations")
+        return row
+
+    def run(self, bundle: ModelBundle | None = None) -> None:
+        settings = self.config.experiments.accuracy.execution
+        if settings is None or self.config.model_loading is None:
+            raise ValueError(
+                "Accuracy execution and model_loading settings are required"
+            )
+        path = PathUtils.resolve(self.config.top_level_path, settings.output_file)
+        if path.suffix.lower() != ".csv":
+            raise ValueError("Accuracy experiment output must end in .csv")
+        if path.exists() and not settings.skip_completed_calls:
+            raise FileExistsError(path)
+        source = self.config.experiments.accuracy.datasets[settings.dataset]
+        dataset = self.datasets.load_split(settings.dataset, source.split)
+        if len(dataset) == 0:
+            raise ValueError("Accuracy source dataset is empty")
+        fingerprint = getattr(dataset, "_fingerprint", None)
+        if not isinstance(fingerprint, str) or not fingerprint:
+            raise ValueError("Saved dataset fingerprint is required for safe resume")
+        signature = SignatureUtils.digest(
+            {
+                "model": self.config.models[self.config.run.model].model_dump(
+                    mode="json"
+                ),
+                "loading": self.config.model_loading.model_dump(mode="json"),
+                "columns": source.columns.model_dump(mode="json"),
+                "dataset_fingerprint": fingerprint,
+                "execution": settings.model_dump(
+                    mode="json",
+                    exclude={
+                        "record_limit",
+                        "skip_completed_calls",
+                        "output_file",
+                        "output_columns",
+                    },
+                ),
+            }
+        )
+        aliases: dict[str, str] = settings.output_columns.model_dump()
+        header = self._header(aliases)
+        saved = self._saved(path, aliases, header, signature)
+        entries = self._pending(dataset, settings, saved, signature)
+        first = next(entries, None)
+        if first is None:
+            logging.warning("No pending accuracy questions; model loading skipped")
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        mode = "a" if path.exists() else "x"
+        with path.open(mode, encoding="utf-8", newline="") as stream:
+            writer = csv.DictWriter(stream, fieldnames=header)
+            if mode == "x":
+                writer.writeheader()
+                stream.flush()
+                os.fsync(stream.fileno())
+            if bundle is None:
+                bundle = ModelLoadingPipelineRunner(
+                    self.config, HuggingFaceModelLoader()
+                ).run()
+            from src.factories.experiments import entry_experiments_menu
+
+            experiment = entry_experiments_menu["accuracy"](settings.scoring)
+            controller = EntryController(self.observer)
+            for observed in controller.run_entries(
+                chain([first], entries), experiment, bundle, self.model_runner
+            ):
+                row = self._row(observed.result, observed.observations, aliases)
+                writer.writerow(row)
+                stream.flush()
+                os.fsync(stream.fileno())
+                saved[observed.result.call_id] = observed.result
+                logging.info("Saved accuracy call: %s", observed.result.call_id)
 
 
 class BenchmarkPipelineRunner:
@@ -368,6 +606,7 @@ class PipelineCLI:
             choices=[
                 "model",
                 "load",
+                "experiment_accuracy",
                 "datasets",
                 "verify",
                 "accuracy",
@@ -383,18 +622,34 @@ class PipelineCLI:
         arguments = parser.parse_args()
         config = PipelineRunner.read_config(arguments.config)
         if any(
-            module in arguments.modules for module in ("model", "datasets", "verify")
+            module in arguments.modules
+            for module in ("model", "datasets", "verify", "experiment_accuracy")
         ):
             from src.datasets.dataset_downloader import DatasetDownloader
             from src.models.model_downloader import ModelDownloader
 
             runner = PipelineRunner(config, ModelDownloader(), DatasetDownloader())
             runner.run(arguments.modules)
+        bundle: ModelBundle | None = None
         if "load" in arguments.modules:
             bundle = ModelLoadingPipelineRunner(config, HuggingFaceModelLoader()).run()
             print(
                 f"Loaded {bundle.checkpoint_path} on {bundle.device} as {bundle.dtype}; no inference performed"
             )
+        if "experiment_accuracy" in arguments.modules:
+            from src.factories.model_runners import model_runner_menu
+
+            execution = config.experiments.accuracy.execution
+            if execution is None or config.model_loading is None:
+                raise ValueError(
+                    "Accuracy execution and model_loading settings are required"
+                )
+            observer = EnvironmentObserver(
+                config.model_loading.device, execution.observer
+            )
+            AccuracyPipelineRunner(
+                config, runner, model_runner_menu["likelihood"], observer
+            ).run(bundle)
         if "accuracy" in arguments.modules:
             from src.factories.benchmarks import benchmark_menu
 

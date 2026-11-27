@@ -1,7 +1,13 @@
+from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
-from typing import Protocol, Self
+from typing import Generic, Protocol, Self, TypeVar
+
+from pydantic import BaseModel
+
+from base import BaseModelRunner, EnvironmentMetrics
 
 
 class ModelParameter(Protocol):
@@ -40,3 +46,21 @@ class ModelBundle:
     tokenizer_path: Path
     device: str
     dtype: str
+
+
+EntryT = TypeVar("EntryT")
+ResultT = TypeVar("ResultT", bound=BaseModel)
+
+
+class BaseEntryExperiment(ABC, Generic[EntryT, ResultT]):
+    @abstractmethod
+    def execute(
+        self, model: ModelBundle, model_runner: BaseModelRunner, entry: EntryT
+    ) -> ResultT:
+        """Execute one call entry and return one typed result, without file I/O."""
+
+
+@dataclass(frozen=True)
+class ObservedEntryResult(Generic[ResultT]):
+    result: ResultT
+    observations: dict[datetime, EnvironmentMetrics]

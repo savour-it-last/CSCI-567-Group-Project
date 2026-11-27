@@ -1,5 +1,5 @@
-# Single config for acquisition, checkpoint loading, and data-only benchmarks.
-# Quantization and model-call settings are added with those implementations.
+# Single config for acquisition, checkpoint loading, accuracy calls, and benchmarks.
+# Quantization and the remaining experiment settings arrive with those modules.
 
 # Local download check: keep all artifacts under the repo's ignored work/data.
 # Both local Python and the Docker bind mount use this same relative layout.
@@ -23,7 +23,7 @@ model_loading:
   checkpoint_path: null
   # null loads tokenizer files from the selected checkpoint directory.
   tokenizer_path: null
-  # LOCAL LOAD-ONLY CHECK on the Mac. Set cuda:0 on the NVIDIA node;
+  # Local CPU default on the Mac. Set cuda:0 on the NVIDIA node;
   # the paper used A800 GPUs. CPU loading is not a paper benchmark result.
   device: cpu
   # This is what they did: FP16 baseline. Keep fixed across paper baseline runs.
@@ -66,6 +66,13 @@ models:
 # and revisions. Replace 'main' with actual commits before research runs.
 # data_files is null for Hub datasets; local smoke tests supply JSON files instead.
 datasets:
+  arc_easy:
+    source: allenai/ai2_arc
+    subset: ARC-Easy
+    revision: 210d026faf9955653af8916fad021475a3f00453
+    folder: arc_easy
+    data_files: null
+    trust_remote_code: false
 #   mmlu:
 #     source: cais/mmlu
 #     subset: all
@@ -116,7 +123,67 @@ experiments:
     # Paper: these five datasets appear in its accuracy tables.
     # Our split choices are explicit; validation is used where test labels
     # are withheld. Keep these choices fixed across model variants.
-    datasets: {}  # Accuracy inputs disabled for this WikiText-only check.
+    datasets:
+      arc_easy:
+        split: test
+        columns:
+          question: question
+          choices: [choices.text]
+          answer: answerKey
+          choice_labels: choices.label
+          entry_id: id
+          category: null
+    execution:
+      dataset: arc_easy
+      # One model/variant per invocation; choose a separate output per paper run.
+      variant: fp16
+      protocol_id: arc_easy_zero_shot_v1
+      # This output is the benchmark's input below. Changing model/variant or
+      # scoring settings requires a new output file; incompatible resume raises.
+      output_file: results/accuracy.csv
+      skip_completed_calls: true
+      # Pending QUESTIONS per invocation, not answer choices. Remove or set null
+      # for all pending questions. Completed questions do not consume this limit.
+      record_limit: 1
+      # Upstream OmniQuant ARC formats this context and prepends a choice space.
+      # SLMQuant's exact evaluator/few-shot setup is not specified. OUR zero-shot
+      # context is explicit; a fixed context_prefix can supply a reviewed prefix.
+      prompt_template: "Question: {question}\nAnswer:"
+      context_prefix: ""
+      continuation_prefix: " "
+      strip_choices: false
+      default_category: all
+      scoring:
+        # Explicit evaluation choice; the paper does not report this context cap.
+        max_input_tokens: 2048
+        overflow: left_truncate_context
+        # Upstream bundled harness encodes context and continuation separately.
+        # joint is supported only when encoding preserves the context prefix.
+        tokenization: separate
+        add_special_tokens: false
+        log_probability_dtype: float32
+        use_cache: false
+      observer:
+        # Observation itself is mandatory. Capture start/end process snapshots
+        # and device memory. CUDA exposes true allocator peaks; MPS does not.
+        synchronize_device: true
+        reset_cuda_peak_memory: true
+      # One mapping defines experiment headers AND benchmark input columns.
+      output_columns: &accuracy_result_columns
+        model: model
+        variant: variant
+        dataset: dataset
+        split: split
+        protocol_id: protocol_id
+        call_id: call_id
+        entry_id: entry_id
+        category: category
+        choice_index: choice_index
+        choice_count: choice_count
+        reference_choice: reference_choice
+        log_probability_sum: choice_logprob
+        scored_tokens: continuation_token_count
+        choice_characters: choice_character_count
 #       mmlu:
 #         split: test
 #         columns:
@@ -178,21 +245,7 @@ benchmarks:
     output_file: accuracy.csv
     # Logical field -> actual source CSV header. These change with the producer.
     # All fields read by this benchmark are declared here, including identifiers.
-    columns:
-      model: model
-      variant: variant
-      dataset: dataset
-      split: split
-      protocol_id: protocol_id
-      call_id: call_id
-      entry_id: entry_id
-      category: category
-      choice_index: choice_index
-      choice_count: choice_count
-      reference_choice: reference_choice
-      log_probability_sum: choice_logprob
-      scored_tokens: continuation_token_count
-      choice_characters: choice_character_count
+    columns: *accuracy_result_columns
     params:
       # Upstream OmniQuant MultipleChoiceTask uses sum for acc and character
       # normalization for acc_norm. SLMQuant does not identify which it reports.

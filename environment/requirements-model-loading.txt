@@ -4,3 +4,5 @@
 torch==2.9.1
 transformers==4.44.2
 accelerate==0.34.2
+# Required by the per-call environment observer (also an Accelerate dependency).
+psutil==7.2.2
