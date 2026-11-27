@@ -2,6 +2,13 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
+from src.benchmarks.accuracy import AccuracyBenchmarkConfig
+from src.benchmarks.inference import InferenceBenchmarkConfig
+from src.benchmarks.perplexity import PerplexityBenchmarkConfig
+from src.benchmarks.quantization_cost import QuantizationCostBenchmarkConfig
+from src.benchmarks.slmq_infer import InferenceScoreConfig
+from src.benchmarks.slmq_perf import PerformanceBenchmarkConfig
+from src.benchmarks.slmq_quant import QuantizationScoreConfig
 from src.datasets.datasets import DatasetConfig
 from src.experiments.experiments import ExperimentsConfig
 
@@ -22,6 +29,19 @@ class RunConfig(BaseModel):
     model: str
 
 
+class BenchmarkConfig(BaseModel):
+    input_path: Path
+    output_path: Path
+    skip_existing_outputs: bool
+    accuracy: AccuracyBenchmarkConfig | None
+    perplexity: PerplexityBenchmarkConfig | None
+    inference: InferenceBenchmarkConfig | None
+    quantization_cost: QuantizationCostBenchmarkConfig | None
+    slmq_perf: PerformanceBenchmarkConfig | None
+    slmq_infer: InferenceScoreConfig | None
+    slmq_quant: QuantizationScoreConfig | None
+
+
 class TopLevelConfig(BaseModel):
     top_level_path: Path
     paths: PathsConfig
@@ -29,3 +49,4 @@ class TopLevelConfig(BaseModel):
     models: dict[str, ModelConfig]
     datasets: dict[str, DatasetConfig]
     experiments: ExperimentsConfig
+    benchmarks: BenchmarkConfig | None

@@ -141,3 +141,288 @@ experiments:
     dataset: wikitext2
     split: test
     text_column: text
+
+
+# Benchmarking reads saved data only: no model/dataset download is required.
+# Input files use the SAME saved-call schema for mocks and actual LLM outputs.
+benchmarks:
+  input_path: results
+  output_path: benchmarks
+  skip_existing_outputs: true
+  accuracy:
+    # List one run or several saved runs, including FP16 when comparing retention.
+    input_files: [accuracy.csv]
+    output_file: accuracy.csv
+    # Logical field -> actual source CSV header. These change with the producer.
+    # All fields read by this benchmark are declared here, including identifiers.
+    columns:
+      model: model
+      variant: variant
+      dataset: dataset
+      split: split
+      protocol_id: protocol_id
+      call_id: call_id
+      entry_id: entry_id
+      category: category
+      choice_index: choice_index
+      choice_count: choice_count
+      reference_choice: reference_choice
+      log_probability_sum: choice_logprob
+      scored_tokens: continuation_token_count
+      choice_characters: choice_character_count
+    params:
+      # Upstream OmniQuant MultipleChoiceTask uses sum for acc and character
+      # normalization for acc_norm. SLMQuant does not identify which it reports.
+      # Explicitly report both; per_token remains available as an extra option.
+      scoring_rules: [sum, per_character]
+      # Upstream np.argmax selects the first tied choice; last/error are available.
+      tie_break: first
+      # micro = equal question weights; macro = equal category/subject weights.
+      aggregation: micro
+      # Paper tables express accuracy in percent; keep fixed across compared runs.
+      score_scale: 100
+      # Changes with the baseline run name. null disables baseline comparison.
+      baseline_variant: fp16
+  perplexity:
+    # This is what they did: report WikiText2 perplexity for each model/variant.
+    # Saved per-call loss records are OUR interface, not an author-specified schema.
+    input_files: [perplexity.csv]
+    output_file: perplexity.csv
+    columns:
+      # These mappings change if the experiment producer changes its CSV headers.
+      model: model
+      variant: variant
+      dataset: dataset
+      split: split
+      protocol_id: protocol_id
+      call_id: call_id
+      entry_id: entry_id
+      negative_log_likelihood_sum: nll_sum
+      scored_tokens: target_token_count
+    params:
+      # Natural-log loss is used by upstream PyTorch cross-entropy. Keep fixed
+      # across compared runs. Set '2' ONLY if saved losses are measured in bits.
+      log_base: e
+      # OUR explicit corpus reduction: exp(sum NLL / sum scored targets).
+      # mean_window instead averages each window's mean NLL before exponentiating.
+      # They agree for equal target counts (as in full fixed-size OmniQuant windows).
+      # The paper does not specify its exact window/stride/remainder policy.
+      aggregation: token_weighted
+  inference:
+    # This is what they did: WikiText2 inference timing, GPU memory, size, and MACs.
+    # Our saved-call CSV schema separates warmups from measurements explicitly.
+    input_files: [inference.csv]
+    output_file: inference.csv
+    columns:
+      # Logical role -> actual CSV header; change these for the producer's headers.
+      model: model
+      variant: variant
+      dataset: dataset
+      split: split
+      protocol_id: protocol_id
+      call_id: call_id
+      entry_id: entry_id
+      phase: phase
+      iteration: iteration
+      batch_size: batch_size
+      sequence_length: sequence_length
+      processed_tokens: tokens
+      elapsed_seconds: latency_s
+      peak_gpu_memory_bytes: gpu_peak_bytes
+      # Save both explicitly: their Calflops 'model size' is not clearly defined.
+      model_storage_bytes: stored_bytes
+      model_parameters: parameter_count
+      macs: mac_count
+    params:
+      # These stay fixed across compared models because they used these settings.
+      batch_size: 1
+      sequence_length: 128
+      warmup_iterations: 10
+      measured_iterations: 100
+      # They used one fixed input sequence. false permits different text windows
+      # of the SAME configured shape when intentionally testing another protocol.
+      require_fixed_input: true
+      # true requires every configured iteration. false permits partial saved
+      # runs, reports actual counts, and marks complete_run as false.
+      require_complete_run: true
+      # They describe tokens/s averaged over iterations; this is our explicit
+      # reading. Also report total_tokens_over_time without overwriting either.
+      throughput_aggregation: mean_iteration
+  quantization_cost:
+    # This is what they did: time the WHOLE quantization invocation, including
+    # calibration and any method-specific optimization, and record its GPU peak.
+    # These are saved observations; this benchmark never quantizes a model.
+    input_files: [quantization_cost.csv]
+    output_file: quantization_cost.csv
+    columns:
+      # These mappings change with the producer's CSV headers, not Python code.
+      model: model
+      variant: variant
+      dataset: dataset
+      split: split
+      protocol_id: protocol_id
+      call_id: call_id
+      repetition: repetition
+      elapsed_seconds: quantization_elapsed_s
+      peak_gpu_memory_bytes: quantization_peak_bytes
+    params:
+      # OUR explicit single-invocation setting: the paper does not state repeats.
+      # Increase this to summarize repeated completed quantizations of one model.
+      expected_repetitions: 1
+      # false permits a prefix of completed repetitions and marks it incomplete.
+      # It never treats an unfinished quantization invocation as a completed one.
+      require_complete_run: true
+      # mean/median matter only with repeats; both are saved alongside min/max.
+      time_aggregation: mean
+  slmq_perf:
+    # Accuracy writes this file to benchmarks/; this stage REOPENS it from disk.
+    # Relative to benchmarks.input_path (results/), as with every input_files list.
+    # Change this path to the previous stage's actual output; no auto-backtracking.
+    input_files: [../benchmarks/accuracy.csv]
+    output_file: slmq_perf.csv
+    columns:
+      # These match AccuracyResult CSV headers; every read field is mapped here.
+      model: model
+      variant: variant
+      dataset: dataset
+      split: split
+      protocol_id: protocol_id
+      scoring_rule: scoring_rule
+      accuracy_aggregation: aggregation
+      questions: questions
+      # Use fraction-valued accuracy, not scaled_accuracy or cached retention.
+      accuracy: accuracy
+    params:
+      # This changes if the full-precision run uses a different variant name.
+      baseline_variant: fp16
+      # This is the paper's five accuracy tasks; WikiText2 PPL is not accuracy.
+      # Dataset -> expected split. Keep this suite fixed across compared runs.
+      # Reduce it intentionally to benchmark a subset; the output reports its size.
+      datasets:
+        mmlu: test
+        arc_easy: test
+        arc_challenge: test
+        piqa: validation
+        hellaswag: validation
+      # false permits partial suites and marks complete_suite as false.
+      require_complete_suite: true
+      # OUR explicit Eq. 1 reading: sqrt(mean(ratio^2)), including inverse PPL
+      # when its optional source below is enabled.
+      # Its expectation/summation prose is ambiguous; arithmetic_mean is also
+      # supported and reported separately. Neither is claimed as verified code.
+      dataset_aggregation: root_mean_square
+      # They scale composite scores by 100. Keep fixed across compared runs.
+      score_scale: 100
+    # Optional second saved input: set null for an accuracy-only composite.
+    # INFERENCE from Table 1: including inverse WikiText2 PPL as a sixth equal
+    # term reproduces several displayed SLMQ_perf scores to rounding. The prose
+    # calls all inputs 'accuracy'; this is NOT verified author implementation.
+    perplexity:
+      # Explicit inferred direction: lower PPL is better. The direct ratio is
+      # available as variant_over_baseline to test the alternative interpretation.
+      ratio_direction: baseline_over_variant
+      input_files: [../benchmarks/perplexity.csv]
+      dataset: wikitext2
+      split: test
+      columns:
+        model: model
+        variant: variant
+        dataset: dataset
+        split: split
+        # Use one suite-level protocol ID across accuracy and PPL summaries.
+        protocol_id: protocol_id
+        windows: windows
+        scored_tokens: scored_tokens
+        log_base: log_base
+        aggregation: aggregation
+        perplexity: perplexity
+  slmq_infer:
+    # Reopen the inference benchmark's output CSV. Paths are relative to
+    # benchmarks.input_path, so this points from results/ to benchmarks/.
+    input_files: [../benchmarks/inference.csv]
+    output_file: slmq_infer.csv
+    columns:
+      # Every source column comes from YAML; these match InferenceResult headers.
+      model: model
+      variant: variant
+      dataset: dataset
+      split: split
+      protocol_id: protocol_id
+      batch_size: batch_size
+      sequence_length: sequence_length
+      warmup_iterations: warmup_iterations
+      measured_iterations: measured_iterations
+      processed_tokens: processed_tokens
+      throughput_aggregation: throughput_aggregation
+      complete_run: complete_run
+      peak_gpu_memory_bytes: peak_gpu_memory_bytes
+      # Change BOTH this mapping and params.model_size_measure to use parameters.
+      model_size: model_storage_bytes
+      tokens_per_second: tokens_per_second
+      macs_per_call: macs_per_call
+    params:
+      baseline_variant: fp16
+      # Changes with selected models. Add qwen05b for the paper's second model;
+      # add the larger checkpoint name when those saved results are available.
+      models: [smollm135m]
+      # This is what they used for inference: WikiText2. Keep fixed in comparisons.
+      datasets:
+        wikitext2: test
+      # Require every selected model/dataset for each variant/protocol cohort.
+      require_complete_cohort: true
+      # false permits flagged partial input summaries, with paired counts matching.
+      require_complete_inputs: true
+      # Table 3 reports per-model scores; the prose describes averaging models.
+      # Use all_models for a pooled score, keeping protocol IDs separate.
+      aggregation_scope: per_model
+      # Literal Eq. 2 ordering: mean each ratio over the cohort, then RMS metrics.
+      # rms_all_ratios instead squares each pair's ratios before cohort averaging.
+      cohort_aggregation: mean_ratios_then_rms
+      # INFERENCE from Table 3: inverse MAC ratios reproduce displayed scores.
+      # This is a proxy, NOT measured throughput. Set tokens_per_second for the
+      # TPS measure actually described in Eq. 2. Both ratios are always reported.
+      efficiency_measure: inverse_macs
+      # OUR explicit storage meaning. Their Calflops 'model size' is ambiguous.
+      # parameter_count labels a deliberately changed model_size column mapping.
+      model_size_measure: storage_bytes
+      # They scale composite scores by 100; keep fixed across compared runs.
+      score_scale: 100
+  slmq_quant:
+    # Read the cost calculator's SAVED summary; no quantization/GPU work here.
+    # Paths resolve relative to benchmarks.input_path, as in the other composites.
+    input_files: [../benchmarks/quantization_cost.csv]
+    output_file: slmq_quant.csv
+    columns:
+      # Every source field comes from YAML; these match QuantizationCostResult.
+      model: model
+      variant: variant
+      dataset: dataset
+      split: split
+      protocol_id: protocol_id
+      repetitions: repetitions
+      complete_run: complete_run
+      time_aggregation: time_aggregation
+      quantization_seconds: quantization_seconds
+      peak_gpu_memory_bytes: peak_gpu_memory_bytes
+    params:
+      # Changes with the supplied saved models. Add qwen05b or the larger model
+      # only when including their summaries in input_files.
+      models: [smollm135m]
+      datasets:
+        # WikiText2 is their calibration data; this split is our explicit choice.
+        wikitext2: train
+      # THESE methods determine the maxima. Keep this comparison set fixed;
+      # changing it changes every normalized score. No FP16 cost is invented.
+      variants: [smoothquant_w8a8, omniquant_w8a8, spinquant_w8a8]
+      require_complete_cohort: true
+      require_complete_inputs: true
+      # Eq. 3 describes maxima for each model/dataset; its prose also says global.
+      # This choice agrees with the Table 4 interpretation. global instead takes
+      # maxima over ALL selected models/datasets, keeping protocol IDs separate.
+      normalization_scope: per_model_dataset
+      # Table 4 shows per-model scores. all_models pools the selected model cases.
+      aggregation_scope: per_model
+      # Displayed Eq. 3: mean ratios over cases, then RMS over time and memory.
+      # rms_all_ratios is available to test the other averaging order.
+      cohort_aggregation: mean_ratios_then_rms
+      score_scale: 100

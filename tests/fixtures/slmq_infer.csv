@@ -1,0 +1,3 @@
+model,variant,dataset,split,protocol_id,batch_size,sequence_length,warmup_iterations,measured_iterations,processed_tokens,throughput_aggregation,complete_run,peak_gpu_memory_bytes,model_storage_bytes,model_parameters,tokens_per_second,macs_per_call
+smollm135m,fp16,wikitext2,test,synthetic_inference_v1,1,128,1,2,256,mean_iteration,true,3000,270000000,135000000,100,17000000000
+smollm135m,smoothquant_w8a8,wikitext2,test,synthetic_inference_v1,1,128,1,2,256,mean_iteration,true,1500,135000000,135000000,300,8500000000

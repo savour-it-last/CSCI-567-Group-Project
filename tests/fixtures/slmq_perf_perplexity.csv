@@ -1,0 +1,3 @@
+model,variant,dataset,split,protocol_id,windows,scored_tokens,log_base,aggregation,perplexity
+smollm135m,fp16,wikitext2,test,synthetic_accuracy_suite_v1,2,8,e,token_weighted,10
+smollm135m,smoothquant_w8a8,wikitext2,test,synthetic_accuracy_suite_v1,2,8,e,token_weighted,20

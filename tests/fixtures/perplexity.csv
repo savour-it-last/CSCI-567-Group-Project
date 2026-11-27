@@ -1,0 +1,5 @@
+model,variant,dataset,split,protocol_id,call_id,entry_id,nll_sum,target_token_count
+smollm135m,fp16,wikitext2,test,synthetic_windows_v1,window:0,window_0,2,2
+smollm135m,fp16,wikitext2,test,synthetic_windows_v1,window:1,window_1,12,6
+smollm135m,smoothquant_w8a8,wikitext2,test,synthetic_windows_v1,window:0,window_0,4,2
+smollm135m,smoothquant_w8a8,wikitext2,test,synthetic_windows_v1,window:1,window_1,18,6

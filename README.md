@@ -25,6 +25,20 @@ pip install -r requirements.txt
 bash scripts/run.sh --config configs/acquisition.yaml --modules model datasets verify
 ```
 
+## Benchmarking milestone
+
+Seven data-only calculators are implemented: accuracy, perplexity, inference,
+quantization cost, SLMQ_perf, SLMQ_infer, and SLMQ_quant. One YAML config controls
+paths, column mappings, and calculation settings. Stages exchange saved CSVs;
+select stages with `bash scripts/run.sh --config configs/acquisition.yaml --modules accuracy`,
+for example.
+
+Local checks: `bash scripts/smoke_all.sh` runs all tests, Ruff, strict mypy, and
+shell syntax checks. The Docker development target uses the same entry point.
+Each calculator also has a `scripts/smoke_*.sh` check.
+Model execution, quantization, mandatory observation, and GPU setup remain later
+experiment work. Paper interpretation differences are documented below.
+
 ## Architecture
 
 The following diagram translates the Excalidraw architecture into Mermaid.
@@ -87,6 +101,14 @@ is the same.
 
 ### Run Records and Measurements
 
+**Requirement for later experiment implementation:** every model run must
+capture environment observations, regardless of experiment or model variant.
+The observer is not implemented; only the interface and dummy skeleton exist.
+Implement it when building experiments, outside this benchmark-only work.
+Observation will be mandatory, with sampling settings configurable, and saved
+measurements linked to the corresponding call/run identity. Benchmarks only read
+saved measurements; they do not collect observations or invent missing data.
+
 Each yielded experiment result receives one unique `run_id`. All observer
 measurements collected during that run are attached to the same record:
 
@@ -123,9 +145,11 @@ controller wiring using synthetic results. The dummy experiment currently
 yields results without invoking the model runner; the runner can be exercised
 separately.
 
-Actual model inference, quantization, system sampling, and benchmark calculations
-still need implementation. Model downloading, shared dataset loading/saving, and
-input preflight validation are implemented in the acquisition module below.
+Actual model inference, quantization, and system sampling still need
+implementation. Model downloading, shared dataset loading/saving, input preflight
+validation, and accuracy/perplexity/inference/quantization-cost calculations from
+saved CSVs are implemented.
+The other paper benchmark calculations remain on the checklist below.
 
 ### Model Links
 
@@ -320,3 +344,603 @@ must be identified explicitly; they are not corrections to the paper's method.
 Use a specific one-line subject, a blank line, then a brief description of what
 changed and how it was verified. Name the affected components so the history is
 useful when tracing behavior or reverting a change.
+
+
+## Accuracy benchmarking from saved data
+
+Accuracy is the first implemented benchmark. The production `AccuracyBenchmark`
+implements the existing `BaseBenchmark` generator interface and is registered in
+`benchmark_menu`. It has no file I/O, model loading, or network operations. The
+same calculator handles mock records in local tests and saved scores from actual
+experiments. No separate dummy calculator exists. Additional implemented
+calculators and remaining work are listed below.
+
+```bash
+# Local fixture-based test, using the real calculator and CLI.
+bash scripts/smoke_accuracy.sh
+
+# Score saved output files selected by the benchmarks section of the SAME YAML.
+bash scripts/run.sh --config configs/acquisition.yaml --modules accuracy
+```
+
+`benchmarks.input_path` and `benchmarks.output_path` resolve under the configured
+`top_level_path`. Experiment records and benchmark results use CSV only.
+The pipeline runner reads/writes files, while the benchmark only calculates. Existing outputs warn and skip when `skip_existing_outputs` is true;
+otherwise they raise. One TopLevelConfig is loaded from the single YAML for all selected stages.
+Only the requested stage runs. Benchmark-only execution
+imports no Torch, Transformers, Hugging Face Hub, or Datasets SDKs.
+
+### Saved accuracy-call contract
+
+Each CSV row is one scored choice call. Every input field has a logical role
+mapped to its source header by `benchmarks.accuracy.columns`; no source column
+name or position is assumed by the calculator. The current mapping includes:
+
+```yaml
+columns:
+  model: model
+  variant: variant
+  dataset: dataset
+  split: split
+  protocol_id: protocol_id
+  call_id: call_id
+  entry_id: entry_id
+  category: category
+  choice_index: choice_index
+  choice_count: choice_count
+  reference_choice: reference_choice
+  log_probability_sum: choice_logprob
+  scored_tokens: continuation_token_count
+  choice_characters: choice_character_count
+```
+
+The left-hand names describe meanings used by typed Python records. The
+right-hand names are the actual CSV headers, configurable for the producer's
+output. The reader checks the header once, then Pydantic validates each mapped
+row. Renaming/reordering all source columns is covered by the CLI smoke test.
+
+- Model/variant/dataset/split/protocol identify comparable runs.
+- Call IDs identify calls within a run; entry IDs link choices of a question.
+- Category identifies the subject/group for macro accuracy; explicitly provide
+  a common category such as `all` for datasets without categories.
+- Choice indices and reference answers are zero-based; choice count detects
+  incomplete questions.
+- The score is the finite summed log probability of the continuation.
+- Token count covers the scored continuation, not the prompt.
+- Character count is Python `len()` of the processed choice text, excluding the
+  extra leading space added to the model request by the reference evaluator.
+
+Actual experiments will write CSV in this same configurable contract. The
+committed `tests/fixtures/accuracy.csv` is synthetic saved-output data, not a
+scientific result. Additional measurement columns can coexist with the required
+ones. Configuration remains YAML; native model checkpoints and downloaded source
+datasets retain their own formats.
+
+### Configurable scoring choices
+
+Scoring settings live under `benchmarks.accuracy.params`. `sum` selects the
+largest summed log probability. `per_token` divides by the scored-token count;
+`per_character` divides by the processed choice's character count. `tie_break`
+selects the lowest index (`first`), highest index (`last`), or raises (`error`).
+`micro` weights questions equally; `macro` weights category accuracies equally.
+`score_scale` controls reported units: 100 gives percentages. Raw accuracy and
+retention remain fractions. All choices are explicit YAML values.
+
+Source distinction: OmniQuant's bundled `MultipleChoiceTask` reports raw `acc`
+and character-normalized `acc_norm`, using `len(choice_text)` rather than tokens:
+https://github.com/OpenGVLab/OmniQuant/blob/main/lm_eval/base.py#L593
+The example config reports `sum` and `per_character`; token normalization is an
+additional configurable option. SLMQuant does not identify its exact evaluator
+revision or which accuracy column it reports, so this is not proof of its exact
+pipeline. The mock tests deliberately distinguish character and token counts.
+
+When `baseline_variant` is set, retention is variant accuracy / baseline accuracy
+for the same model, dataset, split, protocol, and scoring rule. Baseline rows have
+blank/null retention. Baseline and variant must contain matching entry IDs,
+reference answers, choice counts, and categories. A zero baseline makes retention
+undefined and raises; set baseline_variant to null to calculate unpaired accuracy.
+Incomplete choices, duplicate calls, inconsistent question metadata, invalid
+indices, and invalid scores/token counts also raise rather than being repaired.
+
+The paper reports task accuracy but does not fully specify continuation scoring,
+tie-breaking, or subject aggregation. These choices remain explicit in YAML;
+this module does not silently substitute an interpretation of its composite score.
+For meaningful comparisons, protocol_id must identify the actual evaluation setup
+(prompt/few-shot choices, tokenization, truncation, and other relevant settings).
+
+
+To inspect a sample CSV locally, copy only the synthetic saved-call fixture and
+invoke the production accuracy stage:
+
+```bash
+mkdir -p work/data/results
+cp tests/fixtures/accuracy.csv work/data/results/accuracy.csv
+bash scripts/run.sh --config configs/acquisition.yaml --modules accuracy
+# Output: work/data/benchmarks/accuracy.csv
+```
+
+For these synthetic records, FP16 accuracy is 100% under all supported rules.
+The other variant scores 50% under the configured sum/character rules and 100%
+under optional token normalization.
+This deliberately exercises the scoring choice; it is not a model-quality claim.
+
+
+### Remaining paper benchmark checklist
+
+Implement and test these incrementally, with one focused experiment commit at a
+time:
+
+- [x] Accuracy calculations shared by MMLU, ARC-Easy, ARC-Challenge, PIQA, and
+  HellaSwag. Each task still needs its actual saved experiment outputs.
+- [x] WikiText2 perplexity calculator from saved per-window losses and counts.
+  Actual model scoring remains to be implemented.
+- [x] Inference throughput/timing, peak GPU memory, model storage, parameter count,
+  and MAC reports from saved call measurements. Actual GPU measurement remains
+  to be implemented.
+- [x] Quantization time and peak GPU memory reports from saved observations.
+  Actual quantization and observation remain future execution work.
+- [x] SLMQ_perf from saved accuracy and optional perplexity summaries, with explicit
+  formula and metric-selection interpretation.
+- [x] SLMQ_infer from saved inference summaries, with explicit TPS/inverse-MAC
+  interpretation and cohort aggregation settings.
+- [x] SLMQ_quant from saved cost summaries, with explicit reference cohorts,
+  normalization scope, and aggregation settings.
+
+A completed calculator is not evidence that the corresponding model experiment
+has been run. Mock fixtures validate calculations only.
+
+
+### Perplexity from saved experiment outputs
+
+Run the CPU-only smoke test with `bash scripts/smoke_perplexity.sh`. It uses the
+production factory, typed records, CSV reader/writer, and CLI; no LLM is loaded.
+To inspect its synthetic example manually:
+
+```bash
+mkdir -p work/data/results
+cp tests/fixtures/perplexity.csv work/data/results/perplexity.csv
+bash scripts/run.sh --config configs/acquisition.yaml --modules perplexity
+# Output: work/data/benchmarks/perplexity.csv
+# With BOTH saved input CSVs available, select both calculators:
+bash scripts/run.sh --config configs/acquisition.yaml --modules accuracy perplexity
+```
+
+`benchmarks.perplexity` declares input files, output file, every source column
+mapping, and calculation parameters in the same YAML config. Each benchmark block
+can be `null` when unused; requesting that module then raises a configuration error.
+Existing outputs warn and skip when `skip_existing_outputs` is true; otherwise
+existing outputs raise. Calculators do not open files or call models.
+
+The experiment producer must save **one row per text-window scoring call** with:
+
+```csv
+model,variant,dataset,split,protocol_id,call_id,entry_id,nll_sum,target_token_count
+smollm135m,fp16,wikitext2,test,synthetic_windows_v1,window:0,window_0,2,2
+smollm135m,fp16,wikitext2,test,synthetic_windows_v1,window:1,window_1,12,6
+```
+
+These header names are examples, all mapped in YAML. `nll_sum` is the **summed**
+negative log likelihood over scored target tokens, not mean loss or perplexity.
+`target_token_count` excludes masked/padding targets and unscored context. For a
+shifted causal loss this is the number of actual predicted targets, not the input
+sequence length. `entry_id` identifies the text window; IDs must be unique within
+one model/variant/dataset/split/protocol. Additional measurements may be saved in
+extra columns. Different run identities are summarized independently, including
+when supplied in separate files. This is our storage interface, not a format
+prescribed by the paper.
+
+For `aggregation: token_weighted`, compute total NLL / total scored targets, then
+exponentiate. The example gives `exp(14/8) = 5.754602676…`. The second synthetic
+variant gives `exp(22/8) = 15.642631884…`. The output reports run identity, log
+base, aggregation, window count, scored-token count, total NLL, mean NLL, and
+perplexity. Those counts describe the supplied records; they do not certify a
+complete dataset evaluation. Duplicate calls/windows, invalid counts, negative
+or nonfinite losses, and numeric overflow raise without dropping records.
+
+`log_base: e` expects natural-log losses, as produced by PyTorch cross-entropy;
+`'2'` expects losses already measured in bits and uses base-two exponentiation.
+Changing this flag does not convert the saved losses. `mean_window` instead
+averages window mean losses before exponentiating (not window perplexities).
+For unequal target counts it differs from the configured corpus reduction.
+
+Source distinction: [SLMQuant](https://arxiv.org/html/2511.13023v1) reports WikiText2
+perplexity without specifying the exact window/stride/remainder policy. The
+[upstream OmniQuant evaluator](https://github.com/OpenGVLab/OmniQuant/blob/main/main.py#L107-L135)
+uses fixed-size nonoverlapping windows, shifted targets, mean cross-entropy times
+sequence length, then divides by the full window count times sequence length.
+For a complete evaluation with equal target counts this gives the same result
+as either reduction here. Its limited-loop denominator should not be inferred
+as our policy for partial saved records. We do not claim to reproduce an
+unidentified SLMQuant evaluator revision. When building the experiment producer,
+window length, stride, remainder handling, masking, tokenizer revision, and loss
+units must be explicit and represented by `protocol_id`; do not silently mix
+records from different evaluation setups. This module only summarizes saved
+measurements and does not choose tokenization or construct windows.
+
+
+### Inference benchmarking from saved calls
+
+Run `bash scripts/smoke_inference.sh` locally. It exercises the production
+calculator and CLI on synthetic CSV measurements without a model or GPU. The
+same reader and calculation classes will consume the actual experiment outputs.
+The production stage is selected with:
+
+```bash
+bash scripts/run.sh --config configs/acquisition.yaml --modules inference
+# Select any combination when the corresponding saved inputs are available:
+bash scripts/run.sh --config configs/acquisition.yaml --modules accuracy perplexity inference
+```
+
+The SAME YAML contains `benchmarks.inference.input_files`, `output_file`, every
+source-column mapping under `columns`, and all protocol/summary choices under
+`params`. No research setting is supplied by a Python default:
+
+```yaml
+params:
+  batch_size: 1
+  sequence_length: 128
+  warmup_iterations: 10
+  measured_iterations: 100
+  require_fixed_input: true
+  require_complete_run: true
+  throughput_aggregation: mean_iteration
+```
+
+[Paper section 4.2](https://arxiv.org/html/2511.13023v1#S4.SS2) uses the fixed
+WikiText2 input and shape/count settings above. `mean_iteration` is our explicit
+reading of its description of averaged tokens/s. We also report
+`total_tokens_over_time`: total measured tokens / total measured seconds. These
+are different statistics; the latter can instead be selected as the primary
+`tokens_per_second` via `throughput_aggregation`. Warm-ups contribute to neither
+throughput, latency summaries, nor reported measured peak memory.
+
+One CSV row represents one forward call, including warm-ups. The required
+logical fields are the shared run identity plus:
+
+| Field | Saved meaning |
+| --- | --- |
+| `call_id` | Unique call ID within a model/variant/dataset/split/protocol. |
+| `entry_id` | Input-window identity; repeats when reusing the fixed input. |
+| `phase` | `warmup` or `measured`. |
+| `iteration` | Zero-based index **within its phase**. |
+| `batch_size`, `sequence_length` | Actual input shape, checked against YAML. |
+| `processed_tokens` | Input tokens processed by this forward call; must equal the configured batch size times sequence length. |
+| `elapsed_seconds` | Positive finite elapsed seconds for this call. |
+| `peak_gpu_memory_bytes` | Call-scoped GPU peak memory, in bytes. |
+| `model_storage_bytes` | Stored model-artifact bytes, repeated as run metadata. |
+| `model_parameters` | Parameter count, kept separately from stored bytes. |
+| `macs` | Multiply-accumulate operation count for one call of this shape. |
+
+Physical header names remain YAML driven, including timings, sizes, IDs, phases,
+and iteration indices. The producer must supply values in the stated units;
+column mapping does not convert milliseconds into seconds or MB into bytes.
+Extra measurement columns may coexist with these. Different model runs may be
+saved in separate files and supplied together; their summaries stay separate.
+
+`require_complete_run: true` checks both configured phase counts. With `false`,
+a partial run may be summarized, with actual/expected counts and `complete_run`
+in the output. Each supplied phase must still be a contiguous prefix starting at
+zero, with no duplicates or extra iterations; at least one measured call is
+required. `require_fixed_input: false` permits different input-window IDs while
+retaining the configured input shape. These policy changes describe a different
+protocol and should use a different `protocol_id`. Invalid measurements,
+duplicate calls, or inconsistent storage/parameter/MAC metadata raise. No records
+are silently repaired or dropped.
+
+The summary also saves total tokens/time, mean/median/min/max latency, population
+latency standard deviation, both throughput statistics, the maximum measured GPU
+peak, stored bytes, parameter count, and MACs per call. Raw saved measurements
+remain available for additional analysis. The synthetic fixture deliberately uses
+one warm-up and two measurements per variant; only the smoke test overrides the
+10/100 counts. For FP16 its measured latencies are 0.5 and 1.5 seconds for 128 tokens
+each: mean iteration throughput is 170.6667 tokens/s, pooled throughput is 128
+tokens/s, and measured peak memory is 3000 bytes. These are mock values.
+
+The future experiment producer must synchronize GPU work around timing and reset
+the selected memory peak counter per call; this calculator cannot establish that
+from saved numbers. `protocol_id` must identify hardware/software, input identity,
+timing scope, memory-counter choice, storage-file scope, and profiler/counting
+convention so incompatible runs are not combined. This is forward input-token
+throughput; it must not be presented as autoregressive generated-token throughput.
+
+Source callout: the paper uses PyTorch memory tools and Calflops, but does not
+identify the precise memory counter, timing synchronization, or what its
+Calflops 'model size' represents. We save artifact bytes and parameter count
+separately and do not infer one from the other. MACs must come from the actual
+profiler; changing quantization bits does not make this calculator invent a
+smaller operation count. The CSV schema and explicit measurement conventions are
+our interface, not a recovered author implementation. SLMQ_infer now reads these
+saved summaries as described below; actual GPU measurement remains future work.
+
+
+### Quantization-cost benchmarking from saved observations
+
+Run `bash scripts/smoke_quantization_cost.sh` for CPU-only fixture tests. To inspect
+the synthetic example through the production CLI:
+
+```bash
+mkdir -p work/data/results
+cp tests/fixtures/quantization_cost.csv work/data/results/quantization_cost.csv
+bash scripts/run.sh --config configs/acquisition.yaml --modules quantization_cost
+# Output: work/data/benchmarks/quantization_cost.csv
+```
+
+`benchmarks.quantization_cost` in the SAME YAML declares input/output files,
+every input-column mapping, and all summary settings:
+
+```yaml
+params:
+  expected_repetitions: 1
+  require_complete_run: true
+  time_aggregation: mean
+```
+
+[The paper's track 3](https://arxiv.org/html/2511.13023v1#S4.SS2) measures the
+whole quantization invocation, including calibration and optimization, and its
+peak GPU memory. The producer must save one row per **completed** invocation:
+shared model/variant/dataset/split/protocol fields, unique `call_id`, zero-based
+`repetition`, finite positive `elapsed_seconds`, and nonnegative integer
+`peak_gpu_memory_bytes`. The YAML maps these roles to the actual CSV headers;
+values must already be seconds and bytes. Dataset/split identify calibration
+data for this benchmark. There is no fabricated FP16 quantization cost.
+
+The example uses one invocation per method. This repetition count is OUR explicit
+choice because the paper does not state a repetition protocol. For repeated
+invocations, `time_aggregation` selects `mean` or `median`; the result always saves
+both, total/min/max elapsed time, and the maximum observed GPU peak. Neither
+timing nor memory is estimated from inference results. The fixture reports
+120/720/840 seconds and 800000000/2800000000/1600000000 bytes for three synthetic
+methods; these are test data, not measured research results.
+
+With `require_complete_run: false`, a prefix of completed repetitions can be
+summarized, with actual/expected counts and `complete_run: false`. This does not
+make a partially executed quantization invocation valid input. Gaps, repeated
+indices, extra repetitions, duplicate call IDs, and invalid measurements raise.
+Model/variant/dataset/split/protocol groups stay separate, even when multiple
+files are read. Use a different protocol ID for different hardware, software,
+calibration/optimization settings, timing boundaries, or memory counters.
+
+When experiments are implemented later, implement environment observation and
+capture it for every model run. Quantization observations must likewise cover
+the full operation; the future producer must define GPU synchronization and reset the selected peak
+counter before measurement. Raw observer samples should remain available,
+linked to their call identity, beyond the summary fields this calculator reads.
+The paper does not identify the exact memory counter or every timing boundary;
+our eventual producer conventions must be explicit. This benchmark only consumes
+saved data, using pipeline-runner file I/O. The SLMQ_quant composite is implemented
+below; actual model execution remains future work.
+
+
+### SLMQ_perf from saved accuracy and perplexity summaries
+
+Run `bash scripts/smoke_slmq_perf.sh` locally. The production CLI stage reads the
+previous calculators' saved CSVs; it never passes results between calculators in
+memory, loads a model, or collects observations. In the same YAML,
+`benchmarks.slmq_perf` maps accuracy CSV columns and optionally declares a
+`perplexity` source with its own column mappings. Input paths, like other
+benchmark inputs, resolve relative to `benchmarks.input_path`. The supplied
+`../benchmarks/accuracy.csv` and `../benchmarks/perplexity.csv` point at the
+previous calculators' outputs under the configured top-level folder. Change
+these paths to your actual saved outputs; no missing stage is run automatically.
+
+```bash
+# Only compute the composite from existing saved summaries:
+bash scripts/run.sh --config configs/acquisition.yaml --modules slmq_perf
+# Or explicitly select its producers too; the handoff still happens through CSV:
+bash scripts/run.sh --config configs/acquisition.yaml --modules accuracy perplexity slmq_perf
+```
+
+All choices live in YAML: baseline variant, dataset-to-split mapping, complete
+suite requirement, dataset aggregation, score scale, and optional PPL input.
+The example lists five accuracy tasks plus WikiText2 PPL. Set `perplexity: null`
+for an accuracy-only composite, or intentionally reduce `params.datasets` for a
+task subset. No additional task is inferred from whatever happens to be present.
+Unexpected accuracy datasets/splits raise rather than being silently included.
+
+For each model/variant/protocol/scoring-rule/accuracy-aggregation group, pair each
+accuracy with the same model's baseline and form `variant_accuracy /
+baseline_accuracy`. Accuracy input values must be fractions from the `accuracy`
+column, not percentages or previously computed retention. If configured, PPL
+contributes `baseline_perplexity / variant_perplexity` under the example's explicit
+`perplexity.ratio_direction: baseline_over_variant`, because lower is better.
+`variant_over_baseline` is available to test the direct-ratio interpretation.
+Each selected task contributes one equal-weight ratio, regardless of its question
+count. `root_mean_square` computes `sqrt(mean(ratio**2))`; `arithmetic_mean`
+computes `mean(ratio)`. Both unscaled statistics are saved, along with the chosen
+score and its value multiplied by `score_scale` (100 in the example).
+
+**Paper interpretation callout:** [Equation 1 and Table 1](https://arxiv.org/html/2511.13023v1#S3.SS1)
+use ambiguous expectation/summation wording and describe the inputs as accuracy,
+while also displaying WikiText2 PPL. From the displayed SmolLM SmoothQuant W8A8
+values, RMS over the five accuracy ratios gives 99.48; including inverse PPL as a
+sixth term gives 99.32, matching that row. The same interpretation matches several
+other displayed rows to rounding, but does not reproduce every reported value
+exactly. This is an inference from the table, not verified author code. The
+example therefore explicitly enables PPL and RMS, and a regression test checks
+that arithmetic against the displayed row. It does not claim model reproduction.
+
+Accuracy pairs must match question counts and protocol/scoring settings; a zero
+baseline accuracy raises instead of being clipped. Summary files cannot prove
+that the exact question IDs match, so their producers must enforce the cohort
+contract. Optional PPL pairs must match window/token counts, log base, aggregation,
+and protocol. Use the same suite-level `protocol_id` across its accuracy and PPL
+outputs; it must describe the actual per-task evaluation settings. Different
+models and scoring settings remain separate. More than one PPL summary for the
+same model/variant/protocol raises; use a distinct protocol for a different PPL
+setup. No score is capped at 100 when a variant improves on its baseline.
+
+`require_complete_suite: false` permits missing accuracy tasks and reports actual
+and expected dataset counts with `complete_suite: false`; required baseline pairs
+must still exist. A configured PPL source still requires a matching PPL pair.
+With PPL enabled, the dataset count includes its one additional task. Results also
+save the baseline name, formula choice, whether PPL was included, and its log-base
+and aggregation settings. The small CSV fixtures are synthetic and separate from
+the displayed-paper-row arithmetic test. Environment observation remains future
+experiment implementation work; nothing in this calculator implements it.
+
+
+### SLMQ_infer from saved inference summaries
+
+This is a **data-only calculator**. It reads numbers saved by the inference
+benchmark and performs divisions and aggregation. It does not query GPU memory,
+inspect model files, profile MACs, collect observations, time inference, or load a
+model. Actual observation will be implemented with experiments later. All file
+reads and writes remain in the pipeline runner.
+
+Run `bash scripts/smoke_slmq_infer.sh` on the local Mac. The smoke test uses mock
+CSV data and the same production calculator/CLI used for actual results:
+
+```bash
+# Calculate only from an existing inference summary CSV:
+bash scripts/run.sh --config configs/acquisition.yaml --modules slmq_infer
+# Explicitly run both DATA calculators when saved per-call measurements exist:
+bash scripts/run.sh --config configs/acquisition.yaml --modules inference slmq_infer
+```
+
+The supplied `benchmarks.slmq_infer.input_files` reopens
+`../benchmarks/inference.csv` relative to `benchmarks.input_path`. There is no
+in-memory result handoff or automatic execution of a missing producer. Every
+input column is mapped under `columns`; these are `InferenceResult` CSV fields.
+`model_size` maps to `model_storage_bytes` in the example. Mapping it instead to
+`model_parameters` requires changing `params.model_size_measure` to
+`parameter_count` so the result records the actual interpretation.
+
+Each nonbaseline row is paired with the same model/dataset/split/protocol's
+baseline. The arithmetic reads ONLY these saved measurements:
+
+| Ratio | Calculation |
+| --- | --- |
+| Memory | Baseline peak GPU memory / variant peak GPU memory. |
+| Size | Baseline model size / variant model size. |
+| TPS | Variant tokens/s / baseline tokens/s. |
+| Inverse MACs | Baseline MACs per call / variant MACs per call. |
+
+All numeric inputs must be positive and finite. Missing baselines, duplicate
+summaries, or different paired shapes, warm-up counts, measured counts, token
+counts, or throughput-aggregation settings raise. Shared protocol IDs must also
+identify compatible hardware/software, timing scope, memory counters, profiler
+conventions, and storage scope; summary numbers alone cannot verify that metadata.
+
+Everything affecting selection or the chosen formula lives in YAML:
+
+- `models` and `datasets` (dataset -> expected split) specify the cohort.
+  The example selects one model on WikiText2; add the second paper model or larger
+  checkpoint name when supplying those saved summaries.
+- `baseline_variant` selects FP16 by name; `score_scale` is 100 in the example.
+- `aggregation_scope: per_model` follows the table's per-model presentation;
+  `all_models` pools selected model/dataset pairs and leaves output `model` blank.
+- `cohort_aggregation: mean_ratios_then_rms` averages each of the three selected
+  component ratios over pairs, then takes their RMS, following Equation 2's
+  displayed ordering. `rms_all_ratios` instead takes RMS over all individual
+  ratios. These differ when cohort ratios vary.
+- `efficiency_measure` selects `tokens_per_second` or `inverse_macs`; both
+  component means are always saved, regardless of which enters the score.
+- `require_complete_cohort` requires every selected model/dataset per variant and
+  protocol. With false, available pairs may be summarized with actual/expected
+  counts and `complete_cohort` metadata.
+- `require_complete_inputs` rejects source summaries marked as partial. With
+  false, partial sources may be used, still requiring matching paired counts;
+  `all_inputs_complete` records whether every paired source was complete.
+
+**Paper interpretation callout:** [Equation 2 and Table 3](https://arxiv.org/html/2511.13023v1#S3.SS2)
+specify TPS in the equation but publish MACs instead of TPS in the table. Using
+inverse MACs in the efficiency term reproduces several displayed scores to their
+reported precision: for example, the SmolLM SmoothQuant W8A8 row gives 285.3.
+This numerical agreement is an inference, not proof of the authors' code. The
+example YAML explicitly selects `inverse_macs` for that table interpretation;
+it is an operation-count proxy and must not be called measured throughput.
+Choose `tokens_per_second` for the metric defined in the equation. Tests check
+both and use placeholder TPS only in the displayed-table arithmetic checks.
+The paper's prose also discusses averaging models/datasets while its table shows
+per-model scores; scope and averaging order are therefore explicit choices.
+
+The score is RMS over memory, size, and the selected efficiency component,
+multiplied by `score_scale`; the number of components is part of this named
+formula. Scores can exceed 100 and are never clipped. Outputs save the chosen
+formula/scope/size interpretation, paired counts and completeness, all component
+means, and raw/scaled scores. Source CSVs remain available for further analysis.
+The synthetic fixture has memory/size/inverse-MAC ratios of 2 and a TPS ratio of
+3: the proxy score is 200, while the measured-TPS reading gives about 238.05.
+These are mock inputs, not measured model results. SLMQ_quant is implemented
+below; model execution and observation are outside this branch's scope.
+
+
+### SLMQ_quant from saved quantization-cost summaries
+
+Run `bash scripts/smoke_slmq_quant.sh` locally. This calculator only divides and
+aggregates saved CSV values. It does not quantize models, start an observer,
+query a GPU, read checkpoints, or perform calibration. File I/O belongs to the
+pipeline runner, and observations will be implemented with experiments later.
+
+```bash
+# Read the existing quantization-cost summary:
+bash scripts/run.sh --config configs/acquisition.yaml --modules slmq_quant
+# Or explicitly run BOTH data calculators with saved invocation costs available:
+bash scripts/run.sh --config configs/acquisition.yaml --modules quantization_cost slmq_quant
+```
+
+In the same YAML, `benchmarks.slmq_quant.input_files` points at the cost
+calculator's saved output (`../benchmarks/quantization_cost.csv`, relative to
+`benchmarks.input_path`). Its `columns` maps every read field: run identity,
+repetition count, completeness, time aggregation, quantization seconds, and peak
+GPU memory bytes. There is no in-memory handoff or missing-stage backtracking.
+
+[Equation 3](https://arxiv.org/html/2511.13023v1#S3.SS3) uses two ratios:
+`maximum_quantization_time / method_time` and
+`maximum_quantization_memory / method_memory`. The maxima are taken independently
+and can come from different methods. No FP16 cost or baseline is fabricated.
+Both time and memory must be positive and finite; zero denominators are rejected.
+The main YAML explicitly supplies every comparison/formula choice:
+
+- `models`, `datasets` (dataset -> calibration split), and `variants` define the
+  comparison set. The example selects three W8A8 methods for one model on
+  WikiText2 train. The paper identifies WikiText2 calibration but not that split;
+  train is our explicit selection. Add the other paper model or the larger model
+  only when supplying their saved results.
+- `normalization_scope: per_model_dataset` finds maxima over selected methods
+  separately for each model/dataset/protocol. `global` instead finds maxima over
+  all selected models/datasets/methods, still separately for each protocol.
+- `aggregation_scope: per_model` reports each model separately. `all_models`
+  pools selected model/dataset cases and leaves output `model` blank.
+- `cohort_aggregation: mean_ratios_then_rms` averages each ratio over cases and
+  takes RMS over time and memory. `rms_all_ratios` instead takes RMS over every
+  case's individual ratios. `score_scale` is 100 in the example.
+- `require_complete_cohort` requires every selected model/dataset/variant for
+  each protocol. With false, only supplied summaries determine the reference
+  maxima; outputs are marked incomplete if the selected comparison set is missing.
+- `require_complete_inputs` rejects cost summaries marked as partial. With
+  false, partial summaries may contribute, and `all_inputs_complete` records
+  whether all selected inputs for that protocol were complete.
+
+Changing the selected methods or accepting partial data can change ALL normalized
+scores. Keep the comparison set fixed across reported comparisons; do not compare
+a partial cohort's score as if it used the full references. Output records include
+cohort completeness, actual/expected model-dataset case counts, expected method
+count, minimum/maximum observed reference-method counts, reference time/memory
+ranges, mean component ratios, formula choices, and raw/scaled scores. The
+reference ranges have one value for the common single-model/single-dataset case.
+
+Duplicate summaries, unconfigured model/dataset/variant names, wrong calibration
+splits, and inconsistent repetition counts or time aggregation within a reference
+pool or output cohort raise. Different protocol IDs never share reference maxima.
+Use a shared suite-level protocol for compatible methods, identifying hardware,
+software, calibration/optimization settings, timing boundaries, and memory-counter
+conventions. Those are provenance requirements, not measurements made here.
+
+**Paper interpretation callout:** the Equation 3 explanation describes per-model/
+dataset maxima, then also refers to global extrema and averaging over models.
+The example explicitly chooses per-model/dataset normalization and per-model
+reporting, consistent with the interpretation of Table 4; global normalization
+and pooled reporting remain configurable. Several displayed rows agree with this
+arithmetic to the reported precision, but not all values can be recovered exactly
+from the published inputs. For example, the displayed SmolLM SmoothQuant values
+give about 549.49 under this calculation, whereas the table reports 549.4. The
+tests preserve this difference rather than adjusting the formula to force a match.
+This is an explicit interpretation, not verified author code or model reproduction.
+
+The synthetic fixture uses times 10/20/40 seconds and peaks 400/200/100 bytes.
+References are 40 seconds and 400 bytes, yielding time/memory ratios (4,1), (2,2),
+and (1,4). These mock values test the calculation without hardware measurements.
+All seven benchmark calculators now have local smoke scripts. Their completion
+means saved data can be analyzed; actual experiments, quantization, environment
+observation, and the GPU execution environment remain later work.

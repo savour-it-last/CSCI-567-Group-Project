@@ -47,6 +47,7 @@ class AcquisitionChecks(unittest.TestCase):
             config_path.write_text(
                 """
 top_level_path: .
+benchmarks: null
 paths:
   datasets: datasets
   full_models: models/full
