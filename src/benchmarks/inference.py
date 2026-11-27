@@ -4,7 +4,14 @@ from pathlib import Path
 from statistics import fmean, median, pstdev
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, FiniteFloat, NonNegativeInt, PositiveInt
+from pydantic import (
+    BaseModel,
+    Field,
+    FiniteFloat,
+    NonNegativeInt,
+    PositiveInt,
+    field_validator,
+)
 
 from base import BaseBenchmark
 from src.models.benchmark import RunIdentity, RunKey
@@ -15,19 +22,26 @@ class InferenceRecord(RunIdentity):
 
     call_id: Annotated[str, Field(min_length=1)]
     entry_id: Annotated[str, Field(min_length=1)]
-    phase: Literal["warmup", "measured"]
+    session_id: str = "legacy"
+    phase: Literal["profile", "warmup", "measured"]
     iteration: NonNegativeInt
     batch_size: PositiveInt
     sequence_length: PositiveInt
     processed_tokens: PositiveInt
     elapsed_seconds: Annotated[FiniteFloat, Field(gt=0)]
-    peak_gpu_memory_bytes: NonNegativeInt
+    peak_gpu_memory_bytes: NonNegativeInt | None
     model_storage_bytes: PositiveInt
     model_parameters: PositiveInt
     macs: PositiveInt
 
+    @field_validator("peak_gpu_memory_bytes", mode="before")
+    @classmethod
+    def parse_memory(cls, value: object) -> object:
+        return None if value == "" else value
+
 
 class InferenceInputColumns(BaseModel):
+    session_id: str | None = None
     # Values name physical CSV headers; the logical roles stay stable.
     model: str
     variant: str
@@ -54,6 +68,7 @@ class InferenceParameters(BaseModel):
     warmup_iterations: NonNegativeInt
     measured_iterations: PositiveInt
     require_fixed_input: bool
+    require_gpu_memory: bool = True
     require_complete_run: bool
     throughput_aggregation: Literal["mean_iteration", "total_tokens_over_time"]
 
@@ -90,7 +105,7 @@ class InferenceResult(RunIdentity):
     tokens_per_second: Annotated[FiniteFloat, Field(gt=0)]
     mean_iteration_tokens_per_second: Annotated[FiniteFloat, Field(gt=0)]
     total_tokens_over_time: Annotated[FiniteFloat, Field(gt=0)]
-    peak_gpu_memory_bytes: NonNegativeInt
+    peak_gpu_memory_bytes: NonNegativeInt | None
     model_storage_bytes: PositiveInt
     model_parameters: PositiveInt
     macs_per_call: PositiveInt
@@ -104,18 +119,41 @@ class InferenceBenchmark(BaseBenchmark):
         records: list[InferenceRecord], params: InferenceParameters
     ) -> list[InferenceRecord]:
         first = records[0]
-        for phase, expected in (
-            ("warmup", params.warmup_iterations),
-            ("measured", params.measured_iterations),
+        measured = [row for row in records if row.phase == "measured"]
+        indices = sorted(row.iteration for row in measured)
+        if (
+            indices != list(range(len(indices)))
+            or len(indices) > params.measured_iterations
+            or (
+                params.require_complete_run
+                and len(indices) != params.measured_iterations
+            )
         ):
-            indices = sorted(row.iteration for row in records if row.phase == phase)
+            raise ValueError("Incomplete or duplicate measured iterations")
+        sessions = {row.session_id for row in records if row.phase != "profile"}
+        for session in sessions:
+            warmups = sorted(
+                row.iteration
+                for row in records
+                if row.session_id == session and row.phase == "warmup"
+            )
+            has_measurements = any(row.session_id == session for row in measured)
             if (
-                indices != list(range(len(indices)))
-                or len(indices) > expected
-                or (params.require_complete_run and len(indices) != expected)
+                warmups != list(range(len(warmups)))
+                or len(warmups) > params.warmup_iterations
+                or (
+                    (params.require_complete_run or session != "legacy")
+                    and has_measurements
+                    and len(warmups) != params.warmup_iterations
+                )
             ):
-                raise ValueError(f"Incomplete or duplicate {phase} iterations")
+                raise ValueError("Incomplete or duplicate warmup iterations")
+        profiles = [row for row in records if row.phase == "profile"]
+        if len(profiles) > 1 or any(row.iteration != 0 for row in profiles):
+            raise ValueError("Duplicate or invalid profile call")
         for row in records:
+            if params.require_gpu_memory and row.peak_gpu_memory_bytes is None:
+                raise ValueError("GPU peak memory is required by this protocol")
             if params.require_fixed_input and row.entry_id != first.entry_id:
                 raise ValueError("Inference requires one fixed input window per run")
             if (
@@ -171,10 +209,18 @@ class InferenceBenchmark(BaseBenchmark):
                     sequence_length=params.sequence_length,
                     warmup_iterations=warmups,
                     measured_iterations=len(measured),
-                    expected_warmup_iterations=params.warmup_iterations,
+                    expected_warmup_iterations=params.warmup_iterations
+                    * len({row.session_id for row in measured}),
                     expected_measured_iterations=params.measured_iterations,
                     complete_run=(
-                        warmups == params.warmup_iterations
+                        all(
+                            sum(
+                                row.phase == "warmup" and row.session_id == session
+                                for row in records
+                            )
+                            == params.warmup_iterations
+                            for session in {row.session_id for row in measured}
+                        )
                         and len(measured) == params.measured_iterations
                     ),
                     require_fixed_input=params.require_fixed_input,
@@ -194,7 +240,12 @@ class InferenceBenchmark(BaseBenchmark):
                     mean_iteration_tokens_per_second=mean_tps,
                     total_tokens_over_time=pooled_tps,
                     peak_gpu_memory_bytes=max(
-                        row.peak_gpu_memory_bytes for row in measured
+                        (
+                            row.peak_gpu_memory_bytes
+                            for row in measured
+                            if row.peak_gpu_memory_bytes is not None
+                        ),
+                        default=None,
                     ),
                     model_storage_bytes=first.model_storage_bytes,
                     model_parameters=first.model_parameters,

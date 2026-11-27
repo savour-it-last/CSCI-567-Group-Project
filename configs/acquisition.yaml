@@ -1,4 +1,4 @@
-# Single config for acquisition, checkpoint loading, accuracy/perplexity calls, and benchmarks.
+# Single config for acquisition, checkpoint loading, experiment calls, and benchmarks.
 # Quantization and the remaining experiment settings arrive with those modules.
 
 # Local download check: keep all artifacts under the repo's ignored work/data.
@@ -263,10 +263,53 @@ experiments:
         negative_log_likelihood_sum: nll_sum
         scored_tokens: target_token_count
   inference:
-    # Reuse the SAME saved WikiText2 dataset; no second dataset copy.
+    # This is what they did: repeatedly forward one fixed WikiText2 sequence.
     dataset: wikitext2
     split: test
     text_column: text
+    execution:
+      variant: fp16
+      protocol_id: wikitext2_forward_128_v1
+      output_file: results/inference.csv
+      skip_completed_calls: true
+      # Pending MEASURED calls per invocation. Profile once, and repeat all
+      # warmups after each fresh load; every profile/warmup call is saved too.
+      record_limit: 1
+      # These stay fixed for the run because they used these paper settings.
+      batch_size: &inference_batch_size 1
+      sequence_length: &inference_sequence_length 128
+      warmup_iterations: &inference_warmups 10
+      measured_iterations: &inference_measurements 100
+      # Our explicit fixed-input selection; paper does not identify token offset.
+      input_token_offset: 0
+      text_separator: "\n\n"
+      add_special_tokens: false
+      use_cache: false
+      # Our storage metric: physical matched weight-file bytes, separate from
+      # parameter count. Change patterns for other artifact formats.
+      storage_patterns: ["*.safetensors"]
+      observer:
+        synchronize_device: true
+        reset_cuda_peak_memory: true
+      output_columns: &inference_result_columns
+        model: model
+        variant: variant
+        dataset: dataset
+        split: split
+        protocol_id: protocol_id
+        call_id: call_id
+        entry_id: entry_id
+        session_id: session_id
+        phase: phase
+        iteration: iteration
+        batch_size: batch_size
+        sequence_length: sequence_length
+        processed_tokens: tokens
+        elapsed_seconds: latency_s
+        peak_gpu_memory_bytes: gpu_peak_bytes
+        model_storage_bytes: stored_bytes
+        model_parameters: parameter_count
+        macs: mac_count
 
 
 # Benchmarking reads saved data only: no model/dataset download is required.
@@ -315,32 +358,16 @@ benchmarks:
     # Our saved-call CSV schema separates warmups from measurements explicitly.
     input_files: [inference.csv]
     output_file: inference.csv
-    columns:
-      # Logical role -> actual CSV header; change these for the producer's headers.
-      model: model
-      variant: variant
-      dataset: dataset
-      split: split
-      protocol_id: protocol_id
-      call_id: call_id
-      entry_id: entry_id
-      phase: phase
-      iteration: iteration
-      batch_size: batch_size
-      sequence_length: sequence_length
-      processed_tokens: tokens
-      elapsed_seconds: latency_s
-      peak_gpu_memory_bytes: gpu_peak_bytes
-      # Save both explicitly: their Calflops 'model size' is not clearly defined.
-      model_storage_bytes: stored_bytes
-      model_parameters: parameter_count
-      macs: mac_count
+    columns: *inference_result_columns
     params:
       # These stay fixed across compared models because they used these settings.
-      batch_size: 1
-      sequence_length: 128
-      warmup_iterations: 10
-      measured_iterations: 100
+      batch_size: *inference_batch_size
+      sequence_length: *inference_sequence_length
+      warmup_iterations: *inference_warmups
+      measured_iterations: *inference_measurements
+      # This is required for paper GPU metrics. CPU/MPS diagnostics must set
+      # false explicitly; missing GPU peaks stay empty in rows and summaries.
+      require_gpu_memory: true
       # They used one fixed input sequence. false permits different text windows
       # of the SAME configured shape when intentionally testing another protocol.
       require_fixed_input: true

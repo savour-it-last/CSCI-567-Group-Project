@@ -18,7 +18,7 @@ COPY environment/requirements-model-loading.txt environment/
 RUN python -m pip install --no-cache-dir --index-url "${TORCH_INDEX_URL}" torch==2.9.1 \
     && python -m pip install --no-cache-dir -r environment/requirements-model-loading.txt \
     && python -m pip check
-COPY scripts/check_model_loading_real.py scripts/check_accuracy_experiment_real.py scripts/check_perplexity_experiment_real.py scripts/model_fixture.py scripts/__init__.py scripts/
+COPY scripts/check_model_loading_real.py scripts/check_accuracy_experiment_real.py scripts/check_perplexity_experiment_real.py scripts/check_inference_experiment_real.py scripts/model_fixture.py scripts/__init__.py scripts/
 
 FROM acquisition AS development
 COPY requirement-dev.txt .

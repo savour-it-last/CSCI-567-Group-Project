@@ -1,7 +1,7 @@
-model,variant,dataset,split,protocol_id,call_id,entry_id,phase,iteration,batch_size,sequence_length,tokens,latency_s,gpu_peak_bytes,stored_bytes,parameter_count,mac_count
-smollm135m,fp16,wikitext2,test,synthetic_inference_v1,warmup:0,fixed_window_0,warmup,0,1,128,128,100,9999999,270000000,135000000,17000000000
-smollm135m,fp16,wikitext2,test,synthetic_inference_v1,measured:0,fixed_window_0,measured,0,1,128,128,0.5,2000,270000000,135000000,17000000000
-smollm135m,fp16,wikitext2,test,synthetic_inference_v1,measured:1,fixed_window_0,measured,1,1,128,128,1.5,3000,270000000,135000000,17000000000
-smollm135m,smoothquant_w8a8,wikitext2,test,synthetic_inference_v1,warmup:0,fixed_window_0,warmup,0,1,128,128,100,9999999,135000000,135000000,17000000000
-smollm135m,smoothquant_w8a8,wikitext2,test,synthetic_inference_v1,measured:0,fixed_window_0,measured,0,1,128,128,0.25,1000,135000000,135000000,17000000000
-smollm135m,smoothquant_w8a8,wikitext2,test,synthetic_inference_v1,measured:1,fixed_window_0,measured,1,1,128,128,0.75,1500,135000000,135000000,17000000000
+model,variant,dataset,split,protocol_id,call_id,entry_id,phase,iteration,batch_size,sequence_length,tokens,latency_s,gpu_peak_bytes,stored_bytes,parameter_count,mac_count,session_id
+smollm135m,fp16,wikitext2,test,synthetic_inference_v1,warmup:0,fixed_window_0,warmup,0,1,128,128,100,9999999,270000000,135000000,17000000000,legacy
+smollm135m,fp16,wikitext2,test,synthetic_inference_v1,measured:0,fixed_window_0,measured,0,1,128,128,0.5,2000,270000000,135000000,17000000000,legacy
+smollm135m,fp16,wikitext2,test,synthetic_inference_v1,measured:1,fixed_window_0,measured,1,1,128,128,1.5,3000,270000000,135000000,17000000000,legacy
+smollm135m,smoothquant_w8a8,wikitext2,test,synthetic_inference_v1,warmup:0,fixed_window_0,warmup,0,1,128,128,100,9999999,135000000,135000000,17000000000,legacy
+smollm135m,smoothquant_w8a8,wikitext2,test,synthetic_inference_v1,measured:0,fixed_window_0,measured,0,1,128,128,0.25,1000,135000000,135000000,17000000000,legacy
+smollm135m,smoothquant_w8a8,wikitext2,test,synthetic_inference_v1,measured:1,fixed_window_0,measured,1,1,128,128,0.75,1500,135000000,135000000,17000000000,legacy

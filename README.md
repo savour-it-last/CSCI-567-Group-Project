@@ -36,7 +36,7 @@ for example.
 Local checks: `bash scripts/smoke_all.sh` runs all tests, Ruff, strict mypy, and
 shell syntax checks. The Docker development target uses the same entry point.
 Each calculator also has a `scripts/smoke_*.sh` check.
-The first accuracy experiment now produces observed per-choice CSV rows (below).
+Accuracy, perplexity, and inference now produce observed per-call CSV rows (below).
 Quantization, remaining experiments, and node GPU validation remain future work.
 Paper interpretation differences are documented below.
 
@@ -302,6 +302,68 @@ windows are explicitly labeled test overrides, not the 2048-token research
 protocol. Full-corpus results, CUDA kernels/observations, and Docker execution
 remain unverified. No inference or quantization experiment is added here.
 
+## Third experiment: fixed-input inference
+
+Select only this experiment with `run.modules: [experiment_inference]` and run
+`python -m src.pipeline_runner --config configs/acquisition.yaml`. Inputs are the
+saved checkpoint and shared WikiText2 split; no acquisition or other experiment
+is implicit. `experiments.inference.execution` controls all protocol settings.
+The default preserves paper batch size 1, sequence length 128, 10 warmups, and
+100 measured forward calls. Token offset, text separator, special-token policy,
+KV-cache use, and weight-file patterns are our explicit choices. Benchmark shape
+and iteration settings share YAML anchors with the producer.
+
+One initial `profile` entry uses pinned Calflops 0.3.2 on the actual fixed input
+and model. It makes one observed forward call and records MACs/FLOPs. Subsequent
+entries each make one normal forward call; profile and warmup timings are excluded
+from throughput. Input tensor construction, model loading, file operations, and
+CSV saving are outside the timed normal forward. Device synchronization follows
+the explicit observer setting; leave it enabled for GPU measurements.
+Calflops 0.3.2 moves all keyword arguments as tensors, so profiling passes only
+tensors and temporarily applies/restores the equivalent model cache setting.
+
+The runner saves a typed result and mandatory observations after EVERY profile,
+warmup, or measured call, with flush/fsync. Storage bytes count the configured
+matched checkpoint files; parameter counts and MACs are separate actual model
+measurements. Calflops counts theoretical operations supported by its hooks;
+these are not hardware instruction counts or an assumed benefit from fewer bits.
+CPU/MPS cannot supply a CUDA allocator peak: the GPU peak stays empty. The default
+benchmark `require_gpu_memory: true` rejects missing GPU memory. Set it false only
+for explicitly labeled CPU/MPS diagnostics; summaries retain an empty peak and
+GPU-dependent composite calculations cannot use them.
+
+`record_limit` limits pending MEASURED calls per invocation (null/omitted means
+all). Profiling is saved once and reused. Every fresh process repeats its warmups
+before any pending measured call, even when older warmups are already saved.
+These repeated warmups have a new `session_id`; measured iteration IDs remain
+stable. This prevents an interrupted/restarted run from timing a cold load as a
+warmed model. The benchmark validates warmups per measurement session, reports
+actual warmup counts, excludes warmup-only abandoned sessions from measured
+statistics, and never repeats a saved measured call. Completed runs skip model
+loading entirely. A changed configuration, data fingerprint, or artifact size
+raises rather than mixing runs. Artifact bytes are not content-hashed.
+
+```bash
+bash scripts/smoke_inference_experiment.sh
+bash scripts/smoke_inference_experiment.sh --tiny
+# Configure a TWO-measurement smoke run, record_limit: 1, and saved inputs:
+bash scripts/smoke_inference_experiment.sh --real --config YOUR_CONFIG.yaml
+# Production collection and separate data-only summary:
+python -m src.pipeline_runner --config configs/acquisition.yaml --modules experiment_inference
+python -m src.pipeline_runner --config configs/acquisition.yaml --modules inference
+```
+
+Validation includes 89 fast tests, strict mypy, Ruff lint/format, and shell checks.
+The real regression performs profiling, warms each fresh process, collects one
+pending measurement per invocation, checks byte-preserving append and observations,
+then benchmarks and verifies all-complete skip. The tiny check uses actual Qwen2
+forward passes and actual Calflops. Pinned pretrained SmolLM-135M and Qwen2.5-0.5B also passed direct production
+pipeline checks on CPU FP16: actual profiling, offline re-warmed continuation,
+unchanged earlier CSV bytes, config-only stage selection, benchmark handoff,
+and completed-run skip. These used one warmup per process and two measurements.
+Short CPU smoke timings validate integration; they are not GPU performance evidence. CUDA observation/timing, Docker execution,
+quantized-kernel profiler support, and the full paper 10/100 run remain unverified.
+
 ## Architecture
 
 The following diagram translates the Excalidraw architecture into Mermaid.
@@ -364,7 +426,7 @@ is the same.
 
 ### Run Records and Measurements
 
-Every actual accuracy/perplexity model call captures mandatory start/end environment
+Every actual accuracy/perplexity/inference model call captures mandatory start/end environment
 observations through `EnvironmentObserver`. The pipeline flattens these samples
 into the same CSV row as the typed score. CPU process RSS/time/threads and
 available device allocation counters are recorded. CUDA exposes allocated,

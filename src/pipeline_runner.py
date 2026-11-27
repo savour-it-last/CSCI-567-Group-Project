@@ -9,6 +9,7 @@ from datetime import datetime
 from itertools import chain
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast, get_args
+from uuid import uuid4
 
 import yaml
 
@@ -28,6 +29,12 @@ from src.benchmarks.slmq_perf import (
 )
 from src.benchmarks.slmq_quant import QuantizationScoreInput, QuantizationScoreRecord
 from src.controller import EntryController
+from src.experiments.inference import (
+    InferenceCallResult,
+    InferenceEntry,
+    InferenceExperiment,
+    InferencePhase,
+)
 from src.experiments.multiple_choice import (
     AccuracyCallResult,
     AccuracyChoiceEntry,
@@ -41,7 +48,8 @@ from src.experiments.perplexity import (
     PerplexityExperiment,
     PerplexityWindowEntry,
 )
-from src.experiments.text import TextInputValidator
+from src.experiments.text import TextCorpusTokenizer, TextInputValidator
+from src.model_runners.forward import ForwardModelRunner
 from src.model_runners.likelihood import LikelihoodModelRunner
 from src.models.base import ModelBundle, ResultT
 from src.models.benchmark import RunIdentity
@@ -573,6 +581,193 @@ class PerplexityPipelineRunner:
             yield entry
 
 
+class InferencePipelineRunner:
+    """Own fixed-input selection, profiling metadata, per-process warmups, and CSV I/O."""
+
+    def __init__(
+        self,
+        config: TopLevelConfig,
+        datasets: PipelineRunner,
+        model_runner: BaseModelRunner,
+        observer: BaseObserver,
+    ) -> None:
+        self.config, self.datasets = config, datasets
+        self.model_runner, self.observer = model_runner, observer
+
+    def run(self, bundle: ModelBundle | None = None) -> None:
+        source = self.config.experiments.inference
+        settings = source.execution
+        loading = self.config.model_loading
+        if settings is None or loading is None:
+            raise ValueError(
+                "Inference execution and model_loading settings are required"
+            )
+        if settings.output_columns.session_id is None:
+            raise ValueError("Inference output must map session_id for restart warmups")
+        path = PathUtils.resolve(self.config.top_level_path, settings.output_file)
+        if path.suffix.lower() != ".csv":
+            raise ValueError("Inference output must end in .csv")
+        if path.exists() and not settings.skip_completed_calls:
+            raise FileExistsError(path)
+        dataset = self.datasets.load_split(source.dataset, source.split)
+        fingerprint = getattr(dataset, "_fingerprint", None)
+        if not isinstance(fingerprint, str) or not fingerprint:
+            raise ValueError("Saved dataset fingerprint is required for safe resume")
+        signature = SignatureUtils.digest(
+            {
+                "model": self.config.models[self.config.run.model].model_dump(
+                    mode="json"
+                ),
+                "loading": loading.model_dump(mode="json"),
+                "dataset_fingerprint": fingerprint,
+                "source": source.model_dump(mode="json", exclude={"execution"}),
+                "execution": settings.model_dump(
+                    mode="json",
+                    exclude={
+                        "record_limit",
+                        "skip_completed_calls",
+                        "output_file",
+                        "output_columns",
+                    },
+                ),
+            }
+        )
+        aliases: dict[str, str] = settings.output_columns.model_dump(exclude_none=True)
+        header = ExperimentCSV.header(InferenceCallResult, aliases)
+        saved = ExperimentCSV.read(
+            path, InferenceCallResult, aliases, header, signature
+        )
+        measured = sorted(
+            row.iteration for row in saved.values() if row.phase == "measured"
+        )
+        if (
+            measured != list(range(len(measured)))
+            or len(measured) > settings.measured_iterations
+        ):
+            raise ValueError(
+                "Saved measured iterations are not contiguous or exceed config"
+            )
+        if len(measured) == settings.measured_iterations:
+            logging.warning(
+                "All inference measurements complete; model loading skipped"
+            )
+            return
+        loader = ModelLoadingPipelineRunner(self.config, HuggingFaceModelLoader())
+        if bundle is None:
+            checkpoint, tokenizer_path = loader.paths()
+            tokenizer = HuggingFaceModelLoader.load_tokenizer(tokenizer_path, loading)
+        else:
+            checkpoint, tokenizer = bundle.checkpoint_path, bundle.tokenizer
+        texts: list[str] = []
+        for raw in dataset:
+            if not isinstance(raw, Mapping):
+                raise TypeError("Expected a text dataset row mapping")
+            text = RowUtils.read_column(raw, source.text_column)
+            if not isinstance(text, str):
+                raise ValueError("The configured text column must contain text")
+            texts.append(text)
+        corpus = TextCorpusTokenizer.encode(
+            texts, tokenizer, settings.text_separator, settings.add_special_tokens
+        )
+        start = settings.input_token_offset
+        end = start + settings.sequence_length
+        tokens = corpus[start:end]
+        if len(tokens) != settings.sequence_length:
+            raise ValueError("Corpus is too short for the configured inference window")
+        files = {
+            file
+            for pattern in settings.storage_patterns
+            for file in checkpoint.glob(pattern)
+            if file.is_file()
+        }
+        stored_bytes = sum(file.stat().st_size for file in files)
+        if not stored_bytes:
+            raise ValueError(
+                "Configured storage_patterns matched no nonempty model artifacts"
+            )
+        if "profile" in saved and saved["profile"].model_storage_bytes != stored_bytes:
+            raise ValueError("Saved model artifact size changed; use a new output")
+        session = uuid4().hex
+        identity = RunIdentity(
+            model=self.config.run.model,
+            variant=settings.variant,
+            dataset=source.dataset,
+            split=source.split,
+            protocol_id=settings.protocol_id,
+        )
+        entries = self._entries(
+            identity, signature, session, tokens, start, stored_bytes, saved
+        )
+        path.parent.mkdir(parents=True, exist_ok=True)
+        mode = "a" if path.exists() else "x"
+        with path.open(mode, encoding="utf-8", newline="") as stream:
+            writer = csv.DictWriter(stream, fieldnames=header)
+            if mode == "x":
+                writer.writeheader()
+                stream.flush()
+                os.fsync(stream.fileno())
+            if bundle is None:
+                bundle = loader.run()
+            controller = EntryController(self.observer)
+            experiment = InferenceExperiment(settings)
+            for observed in controller.run_entries(
+                entries, experiment, bundle, self.model_runner
+            ):
+                writer.writerow(
+                    ExperimentCSV.row(observed.result, observed.observations, aliases)
+                )
+                stream.flush()
+                os.fsync(stream.fileno())
+                saved[observed.result.call_id] = observed.result
+                logging.info("Saved inference call: %s", observed.result.call_id)
+
+    def _entries(
+        self,
+        identity: RunIdentity,
+        signature: str,
+        session: str,
+        tokens: list[int],
+        offset: int,
+        stored_bytes: int,
+        saved: dict[str, InferenceCallResult],
+    ) -> Generator[InferenceEntry, None, None]:
+        settings = self.config.experiments.inference.execution
+        assert settings is not None
+        phases: list[tuple[InferencePhase, int]] = (
+            [("profile", 0)] if "profile" not in saved else []
+        )
+        phases.extend(("warmup", i) for i in range(settings.warmup_iterations))
+        pending = [
+            i
+            for i in range(settings.measured_iterations)
+            if f"measured:{i}" not in saved
+        ]
+        if settings.record_limit is not None:
+            pending = pending[: settings.record_limit]
+        phases.extend(("measured", i) for i in pending)
+        for phase, iteration in phases:
+            identifier = (
+                "profile"
+                if phase == "profile"
+                else f"session:{session}:warmup:{iteration}"
+                if phase == "warmup"
+                else f"measured:{iteration}"
+            )
+            profile = saved.get("profile")
+            yield InferenceEntry(
+                **identity.model_dump(),
+                call_id=identifier,
+                entry_id=f"tokens:{offset}:{offset + len(tokens)}",
+                run_signature=signature,
+                session_id=session,
+                phase=phase,
+                iteration=iteration,
+                token_ids=tokens,
+                model_storage_bytes=stored_bytes,
+                macs=profile.macs if profile is not None else 0,
+            )
+
+
 class BenchmarkPipelineRunner:
     """Read saved data, invoke the production benchmark, and write its results."""
 
@@ -668,7 +863,9 @@ class BenchmarkPipelineRunner:
             return
         records = [
             InferenceRecord.model_validate(row)
-            for row in self._read_rows(config.input_files, config.columns.model_dump())
+            for row in self._read_rows(
+                config.input_files, config.columns.model_dump(exclude_none=True)
+            )
         ]
         rows = list(self.benchmark.run(InferenceInput(config=config, records=records)))
         self._write_results(destination, rows)
@@ -788,6 +985,7 @@ class PipelineCLI:
                 "verify",
                 "experiment_accuracy",
                 "experiment_perplexity",
+                "experiment_inference",
             )
         ):
             from src.datasets.dataset_downloader import DatasetDownloader
@@ -827,6 +1025,18 @@ class PipelineCLI:
             PerplexityPipelineRunner(
                 config, runner, LikelihoodModelRunner(), observer
             ).run(bundle)
+        if "experiment_inference" in modules:
+            execution_inf = config.experiments.inference.execution
+            if execution_inf is None or config.model_loading is None:
+                raise ValueError(
+                    "Inference execution and model_loading settings are required"
+                )
+            observer = EnvironmentObserver(
+                config.model_loading.device, execution_inf.observer
+            )
+            InferencePipelineRunner(config, runner, ForwardModelRunner(), observer).run(
+                bundle
+            )
         if "accuracy" in modules:
             from src.factories.benchmarks import benchmark_menu
 

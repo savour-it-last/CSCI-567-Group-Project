@@ -1,12 +1,12 @@
 from collections.abc import Generator, Iterable
 from pathlib import Path
-from typing import Literal, Protocol, cast
+from typing import Literal
 
 from pydantic import BaseModel, NonNegativeInt, PositiveInt
 
 from base import BaseModelRunner, TokenUsage
 from src.benchmarks.perplexity import PerplexityInputColumns, PerplexityRecord
-from src.experiments.text import TextInputConfig
+from src.experiments.text import TextCorpusTokenizer, TextInputConfig
 from src.model_runners.likelihood import (
     LikelihoodOutput,
     TokenLikelihoodInput,
@@ -56,10 +56,6 @@ class PerplexityCallResult(PerplexityRecord):
     truncated_context_tokens: NonNegativeInt
 
 
-class _CorpusTokenizer(Protocol):
-    def encode(self, text: str, *, add_special_tokens: bool) -> list[int]: ...
-
-
 class PerplexityEntryBuilder:
     @staticmethod
     def tokenize(
@@ -68,9 +64,8 @@ class PerplexityEntryBuilder:
         settings: PerplexityExecutionConfig,
     ) -> list[int]:
         # Join BEFORE tokenizing: independent row encoding can change boundaries.
-        corpus = settings.text_separator.join(texts)
-        return cast(_CorpusTokenizer, tokenizer).encode(
-            corpus, add_special_tokens=settings.add_special_tokens
+        return TextCorpusTokenizer.encode(
+            texts, tokenizer, settings.text_separator, settings.add_special_tokens
         )
 
     @staticmethod
