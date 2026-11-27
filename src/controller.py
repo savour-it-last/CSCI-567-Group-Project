@@ -6,6 +6,7 @@ how we are gonna read and write stuff so we can switch to another controller if 
 """
 
 import logging
+from collections.abc import Iterable
 from typing import Any, Generator
 from uuid import uuid4
 
@@ -16,6 +17,14 @@ from base import (
     BaseObserver,
     BaseQuantizer,
     ModelOutput,
+)
+from src.models.base import (
+    BaseCallObserver,
+    BaseEntryExperiment,
+    EntryT,
+    ModelBundle,
+    ObservedEntryResult,
+    ResultT,
 )
 
 
@@ -175,3 +184,26 @@ class Controller:
         """Yield calculations from the selected benchmark."""
         selected_benchmark = self.benchmarks[benchmark]
         yield from selected_benchmark.run(input_data=model_output)
+
+
+class EntryController:
+    """New experiments return one result; this controller generates over entries."""
+
+    def __init__(self, observer: BaseCallObserver) -> None:
+        self.observer = observer
+
+    def run_entries(
+        self,
+        entries: Iterable[EntryT],
+        experiment: BaseEntryExperiment[EntryT, ResultT],
+        model: ModelBundle,
+        model_runner: BaseModelRunner,
+    ) -> Generator[ObservedEntryResult[ResultT], None, None]:
+        for entry in entries:
+            self.observer.start()
+            try:
+                result = experiment.execute(model, model_runner, entry)
+            finally:
+                # Cleanup is mandatory on failures; exceptions are never swallowed.
+                measurements = self.observer.stop()
+            yield ObservedEntryResult(result, measurements)

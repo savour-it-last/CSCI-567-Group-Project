@@ -36,8 +36,9 @@ for example.
 Local checks: `bash scripts/smoke_all.sh` runs all tests, Ruff, strict mypy, and
 shell syntax checks. The Docker development target uses the same entry point.
 Each calculator also has a `scripts/smoke_*.sh` check.
-Model execution, quantization, mandatory observation, and GPU setup remain later
-experiment work. Paper interpretation differences are documented below.
+Accuracy, perplexity, and inference now produce observed per-call CSV rows (below).
+Quantization, remaining experiments, and node GPU validation remain future work.
+Paper interpretation differences are documented below.
 
 ## Full-checkpoint model loading
 
@@ -59,7 +60,7 @@ check. Set `device: cuda:0` on the node. The paper used A800 GPUs; CPU loading i
 not a reproduction of GPU performance. Attention backend and loader API options
 are our explicit choices because the paper does not specify them. Loading sets
 evaluation mode and performs no forward pass, generation, quantization, or
-observation. Observation will be mandatory when experiments are implemented.
+observation. The accuracy experiment below wraps its forward calls in observation.
 
 ### Model-loading dependencies and real smoke check
 
@@ -108,7 +109,7 @@ It inherits the pipeline CLI entry point. Mount the configured saved models and
 config, then pass `--config ... --modules load`. The real check is also available
 by overriding the entry point with `--entrypoint python` and passing
 `-m scripts.check_model_loading_real --config ...`. These images support plain
-checkpoint loading; they do not include the notebook's method repositories,
+checkpoint loading and accuracy/perplexity experiments; they do not include the notebook's method repositories,
 Hadamard build, or quantizer patches. The development image still runs the full
 mock/benchmark suite without installing Torch. Docker image builds and CUDA
 loading remain unverified on this Mac, where Docker/CUDA are unavailable.
@@ -132,8 +133,467 @@ Not yet verified:
   combinations; relevant option forwarding is mock-tested only.
 
 Quantized method-checkpoint restoration, adapter loading, formal experiments,
-and mandatory environment observation are outside this branch's implemented
-scope. They must not be inferred from this loading milestone.
+and mandatory environment observation were outside the loading milestone's
+scope. The experiment milestones below add execution and observation separately.
+
+## First experiment: multiple-choice accuracy
+
+The new `experiment_accuracy` stage runs one model/variant and reads the shared
+saved dataset. The active example is ARC-Easy, test split. Each choice is one
+teacher-forced likelihood call, not generated answer text. The experiment returns
+one typed result; `EntryController` generates results, and `AccuracyPipelineRunner`
+writes each score plus observations immediately using CSV, flush, and fsync.
+The existing `accuracy` stage reads that same file for inexpensive calculations.
+No intermediary dataset copy or handoff of experiment outputs in memory is needed.
+
+All settings live under `experiments.accuracy.execution` in the single YAML:
+
+- `record_limit: 1` processes one **pending question**, including all missing
+  choices. Omit it or use `null` to process all pending questions. Completed
+  questions do not consume the limit.
+- `skip_completed_calls: true` reads stable `entry_id:choice:index` call IDs from
+  the output CSV. Restarting skips saved calls and retries missing ones. False
+  raises if the destination exists; it never overwrites results.
+- Input column mappings identify question, choices, labels, answer, and optional
+  question ID/category. With no ID column, the immutable source row ordinal is used.
+  Output score columns share a YAML anchor with the accuracy benchmark mapping.
+- Prompt, continuation prefix, tokenization, context cap/truncation, score dtype,
+  and observation settings are explicit. Keep them fixed across compared runs.
+  Change model/variant and output path for another run; each CSV belongs to one run.
+
+A saved configuration/data fingerprint rejects changed scoring, model settings,
+or dataset contents before further calls. It excludes the record limit, allowing
+one-question smoke tests to expand to a full run. Saved model artifacts must remain
+immutable: checkpoint contents are not hashed. Resume assumes one writer per file.
+Malformed/truncated CSVs raise for inspection; there is no automatic repair or
+silent loss of earlier calls. An interrupted call without a complete row is retried.
+
+The configured ARC prompt (`Question: ...\nAnswer:`), leading continuation space,
+and separate context/choice encoding follow the upstream
+[OmniQuant ARC adapter](https://github.com/OpenGVLab/OmniQuant/blob/main/lm_eval/tasks/arc.py)
+and [likelihood implementation](https://github.com/OpenGVLab/OmniQuant/blob/main/lm_eval/base.py).
+Character normalization excludes the added leading space. The
+[paper](https://arxiv.org/html/2511.13023v1) does not pin its evaluator revision or
+complete prompt/few-shot settings: our zero-shot protocol and 2048-token input cap
+are explicit choices, not a claim of exact reproduction. ARC-Challenge can reuse
+this question format; the task-specific adapters below cover the other formats.
+
+```bash
+# SDK-free mocks, live persistence, interruption/resume, and static checks:
+bash scripts/smoke_accuracy_experiment.sh
+# With the optional model runtime installed: real tiny Qwen2 CPU forwards,
+# known uniform-logit scores, resume, and production benchmark handoff:
+bash scripts/smoke_accuracy_experiment.sh --tiny
+# Node: set model_loading.device, paths, and record_limit: 1 in the YAML.
+# Download missing inputs explicitly first (existing folders warn and skip):
+bash scripts/run.sh --config configs/acquisition.yaml --modules model datasets
+bash scripts/smoke_accuracy_experiment.sh --real --config configs/acquisition.yaml
+# Compute metrics from the saved CSV, without a model:
+bash scripts/run.sh --config configs/acquisition.yaml --modules accuracy
+```
+
+Validation: 78 local tests, Ruff lint/format, strict mypy, and shell syntax checks
+pass. The real tiny CPU forward/oracle, resume, and benchmark handoff also pass.
+
+The tiny check creates temporary zero-weight models and synthetic source questions,
+then deletes its artifacts. It is a correctness test, not a model-accuracy result.
+The Docker `model_loading` target includes the real smoke helper; override its
+entry point with `python -m scripts.check_accuracy_experiment_real --config ...`
+(using Docker's `--entrypoint python` before the image). A benchmark output that
+already exists retains the existing warn-and-skip behavior; choose a new report
+path when recalculating after more calls, or explicitly remove the old report.
+
+Pretrained CPU FP16 checks also passed for SmolLM-135M and Qwen2.5-0.5B:
+first invocation scored one ARC-Easy question, then a fresh offline process ran
+only `experiment_accuracy` and added only question two. Earlier CSV bytes remained
+unchanged, and benchmark-only processing accepted both questions. Keep this
+repeatable regression available with saved-input YAMLs:
+
+```bash
+python -m scripts.check_accuracy_experiment_real --config YOUR_CONFIG.yaml --resume-check
+```
+
+This invokes the production CLI, uses temporary result/report CSVs, and retains
+shared model/dataset inputs. It expects at least two questions and `record_limit: 1`.
+It can download configured missing inputs explicitly through the acquisition stages.
+Fast mocked interruption/partial-choice checks always run in `smoke_all.sh`;
+pretrained checks are opt-in because they require weights and the model runtime.
+
+CUDA forwards, CUDA observation APIs, container execution, and full-corpus pretrained
+accuracy evaluation remain unverified. Local validation now includes tiny-model
+oracles and pretrained CPU checks across all five tasks; these do not establish
+paper or node performance. Other experiment milestones follow below.
+
+### ARC-Challenge selection
+
+ARC-Easy and ARC-Challenge share the same upstream question/choice format. Both
+source definitions are pinned in the YAML. To run only ARC-Challenge, set
+`experiments.accuracy.execution.dataset: arc_challenge`, choose a new `protocol_id`
+and `output_file`, and select `run.modules: [experiment_accuracy]`. For acquisition
+first, set `run.datasets: [arc_challenge]` and include the `datasets` stage explicitly.
+`run.datasets` controls acquisition and preflight verification only; null means
+all dataset definitions and an empty list means none. Each experiment still reads
+its own configured saved dataset. No other accuracy task runs implicitly.
+
+### PIQA selection
+
+PIQA uses the same upstream `Question: {goal}\nAnswer:` prompt and scores the
+text of `sol1` and `sol2`, each prefixed by a space. The YAML maps those two source
+columns and the numeric `label`, using the labeled validation split. Select
+`execution.dataset: piqa`, a distinct protocol/output, and `run.datasets: [piqa]`
+when downloading. The pinned original Hub source requires its loading script
+(`trust_remote_code: true`) with the notebook-era Datasets version. Without a
+source ID column, stable source ordinals identify questions. Dataset/prompt
+settings must match across compared model variants.
+
+### MMLU selection
+
+Select `execution.dataset: mmlu` and acquire only `run.datasets: [mmlu]` when needed.
+The pinned `cais/mmlu` all-subject test split maps `subject` to category and uses
+source ordinals for IDs. Its dataset-specific prompt explicitly formats A/B/C/D
+choices in the context. Following the bundled
+[Hendrycks adapter](https://github.com/OpenGVLab/OmniQuant/blob/main/lm_eval/tasks/hendrycks_test.py),
+continuations are FULL choice texts with a leading space, not answer letters.
+This distinction is protocol-specific and differs from other MMLU evaluators.
+The example remains zero-shot; exact paper few-shot settings are unreported.
+Set the existing benchmark aggregation to `macro` for equal subject weights or
+`micro` for equal question weights, and keep that choice fixed across variants.
+Prompt templates, choice display templates/separators, and display labels live in
+the dataset's `prompt` config; changes reject incompatible resume before calls.
+
+### HellaSwag selection
+
+Select `execution.dataset: hellaswag` and `run.datasets: [hellaswag]` for acquisition.
+The labeled validation split maps `ctx_a`, `ctx_b`, activity, endings, numeric-string
+label, source `ind`, and category from YAML. `preprocessing: hellaswag` selects the
+[upstream adapter](https://github.com/OpenGVLab/OmniQuant/blob/main/lm_eval/tasks/hellaswag.py):
+combine ctx_a with capitalized ctx_b, prefix the activity, replace WikiHow title
+markers, remove bracketed artifacts, and apply the original whitespace handling.
+Choices receive the same cleanup; character normalization counts the cleaned
+choice text. The dataset's prompt is simply the resulting context, without an
+ARC question/answer wrapper. Keep `strip_choices: false` to preserve the upstream
+cleanup order: bracket removal can leave whitespace after the initial strip.
+All five paper accuracy tasks now have explicit saved-data mappings and appropriate
+prompt/preprocessing behavior; source/evaluator/few-shot ambiguities remain the
+README callouts above. Select one task by its execution dataset; other task configs
+do not run or download implicitly.
+
+## Second experiment: WikiText2 perplexity
+
+`experiment_perplexity` reads the configured text column from the original saved
+WikiText2 split. It preserves blank rows, joins them with the configured separator,
+then tokenizes the complete corpus once on CPU. No copied dataset or corpus file
+is written. Token windows are model-specific because tokenizers differ.
+
+The experiment executes one disjoint window and returns a typed result. The
+controller generates observed results; the pipeline saves each row with flush
+and fsync. Each row contains summed natural-log NLL, actual target count, token
+range, corpus token count, input counts, run signature, and start/end observations.
+The existing data-only `perplexity` calculator reads this CSV independently.
+Keep its `log_base: e` setting for these natural-log producer outputs.
+
+Select only one stage directly in the single YAML with
+`run.modules: [experiment_perplexity]`, then run
+`python -m src.pipeline_runner --config configs/acquisition.yaml` without a
+`--modules` flag. The CLI flag, when supplied, overrides the YAML list. Stage
+selection never implicitly runs another experiment or the acquisition stages.
+
+All execution settings are under `experiments.perplexity.execution`. The default
+uses 2048-token disjoint windows, a double-newline separator, no added special
+tokens, no KV cache, float32 log probabilities, and drops the final short window.
+These window/join conventions follow upstream
+[OmniQuant evaluation](https://github.com/OpenGVLab/OmniQuant/blob/main/main.py)
+and [WikiText preprocessing](https://github.com/OpenGVLab/OmniQuant/blob/main/datautils.py).
+The paper does not identify the exact evaluator revision or all tokenization
+settings, so these remain explicit protocol choices. Tokenizer fast/slow behavior
+comes from `model_loading.use_fast_tokenizer`, shared with accuracy.
+
+A W-token window has W-1 predictable targets: its first token supplies context.
+We save the true summed NLL and W-1 target count. The unused final forward input
+is omitted; causal predictions and target coverage match scoring all W tokens
+then discarding the final logit. Upstream multiplies mean loss by W and divides
+by W again; for full equal-size windows the aggregate mean is the same. We do
+not adopt its partial-run denominator behavior: a limited run reports only its
+actually saved windows. `remainder: include` is an explicit extension for shorter
+final windows; a singleton tail has no target and is skipped.
+
+`record_limit: 1` means one pending token window per invocation. Omit it or set it
+to null for all pending windows. IDs such as `tokens:0:2048` identify calls.
+Restarting skips saved windows; a failed call without a saved row is retried.
+Settings/data fingerprint checks and strict CSV checks are shared with accuracy.
+Resume re-tokenizes the corpus with the saved tokenizer but loads no model weights
+when all windows are complete. The corpus is joined/tokenized in memory; this is
+intended for WikiText2, not an unbounded streaming corpus. No downloads occur
+unless the acquisition stages are explicitly selected.
+
+```bash
+# Fast local regression, including failed-call retry and production CSV handoff:
+bash scripts/smoke_perplexity_experiment.sh
+# Actual tiny Qwen2 forwards with oracle PPL=vocabulary size; temporary outputs:
+bash scripts/smoke_perplexity_experiment.sh --tiny
+# Production CLI, first call (downloads only where missing):
+python -m src.pipeline_runner --config configs/acquisition.yaml --modules model datasets experiment_perplexity
+# Next invocation runs ONLY the experiment, advancing to the next pending window:
+python -m src.pipeline_runner --config configs/acquisition.yaml --modules experiment_perplexity
+# Data-only calculation, independently:
+python -m src.pipeline_runner --config configs/acquisition.yaml --modules perplexity
+# Repeatable real two-window resume regression with already-saved inputs:
+bash scripts/smoke_perplexity_experiment.sh --real --config YOUR_CONFIG.yaml
+```
+
+The real regression uses temporary result/report files, checks unchanged prior
+CSV bytes, mandatory observations, distinct consecutive window IDs, and benchmark
+handoff. It needs at least two scoreable windows and `record_limit: 1`. Both tiny
+checks share one zero-weight fixture; existing pretrained accuracy resume tests
+remain available. The Docker model runtime includes both real checks and their
+shared fixture. No new runtime dependency beyond the previous model stack is added.
+
+Validation: 84 tests, Ruff lint/format, strict mypy, and shell checks pass.
+Local validation includes real tiny-model forward/oracle tests for both experiment
+paths and pretrained CPU FP16 tests on SmolLM-135M and Qwen2.5-0.5B with 128-token
+smoke windows, including fresh offline experiment-only continuation. These short
+windows are explicitly labeled test overrides, not the 2048-token research
+protocol. Full-corpus results, CUDA kernels/observations, and Docker execution
+remain unverified. No inference or quantization experiment is added here.
+
+## Third experiment: fixed-input inference
+
+Select only this experiment with `run.modules: [experiment_inference]` and run
+`python -m src.pipeline_runner --config configs/acquisition.yaml`. Inputs are the
+saved checkpoint and shared WikiText2 split; no acquisition or other experiment
+is implicit. `experiments.inference.execution` controls all protocol settings.
+The default preserves paper batch size 1, sequence length 128, 10 warmups, and
+100 measured forward calls. Token offset, text separator, special-token policy,
+KV-cache use, and weight-file patterns are our explicit choices. Benchmark shape
+and iteration settings share YAML anchors with the producer.
+
+One initial `profile` entry uses pinned Calflops 0.3.2 on the actual fixed input
+and model. It makes one observed forward call and records MACs/FLOPs. Subsequent
+entries each make one normal forward call; profile and warmup timings are excluded
+from throughput. Input tensor construction, model loading, file operations, and
+CSV saving are outside the timed normal forward. Device synchronization follows
+the explicit observer setting; leave it enabled for GPU measurements.
+Calflops 0.3.2 moves all keyword arguments as tensors, so profiling passes only
+tensors and temporarily applies/restores the equivalent model cache setting.
+
+The runner saves a typed result and mandatory observations after EVERY profile,
+warmup, or measured call, with flush/fsync. Storage bytes count the configured
+matched checkpoint files; parameter counts and MACs are separate actual model
+measurements. Calflops counts theoretical operations supported by its hooks;
+these are not hardware instruction counts or an assumed benefit from fewer bits.
+CPU/MPS cannot supply a CUDA allocator peak: the GPU peak stays empty. The default
+benchmark `require_gpu_memory: true` rejects missing GPU memory. Set it false only
+for explicitly labeled CPU/MPS diagnostics; summaries retain an empty peak and
+GPU-dependent composite calculations cannot use them.
+
+`record_limit` limits pending MEASURED calls per invocation (null/omitted means
+all). Profiling is saved once and reused. Every fresh process repeats its warmups
+before any pending measured call, even when older warmups are already saved.
+These repeated warmups have a new `session_id`; measured iteration IDs remain
+stable. This prevents an interrupted/restarted run from timing a cold load as a
+warmed model. The benchmark validates warmups per measurement session, reports
+actual warmup counts, excludes warmup-only abandoned sessions from measured
+statistics, and never repeats a saved measured call. Completed runs skip model
+loading entirely. A changed configuration, data fingerprint, or artifact size
+raises rather than mixing runs. Artifact bytes are not content-hashed.
+
+```bash
+bash scripts/smoke_inference_experiment.sh
+bash scripts/smoke_inference_experiment.sh --tiny
+# Configure a TWO-measurement smoke run, record_limit: 1, and saved inputs:
+bash scripts/smoke_inference_experiment.sh --real --config YOUR_CONFIG.yaml
+# Production collection and separate data-only summary:
+python -m src.pipeline_runner --config configs/acquisition.yaml --modules experiment_inference
+python -m src.pipeline_runner --config configs/acquisition.yaml --modules inference
+```
+
+Validation includes 89 fast tests, strict mypy, Ruff lint/format, and shell checks.
+The real regression performs profiling, warms each fresh process, collects one
+pending measurement per invocation, checks byte-preserving append and observations,
+then benchmarks and verifies all-complete skip. The tiny check uses actual Qwen2
+forward passes and actual Calflops. Pinned pretrained SmolLM-135M and Qwen2.5-0.5B also passed direct production
+pipeline checks on CPU FP16: actual profiling, offline re-warmed continuation,
+unchanged earlier CSV bytes, config-only stage selection, benchmark handoff,
+and completed-run skip. These used one warmup per process and two measurements.
+Short CPU smoke timings validate integration; they are not GPU performance evidence. CUDA observation/timing, Docker execution,
+quantized-kernel profiler support, and the full paper 10/100 run remain unverified.
+
+## Model and stage selection
+
+The single YAML now defines three pinned full checkpoints: paper-size SmolLM-135M
+and Qwen2.5-0.5B, plus our larger SmolLM-1.7B extension. Only `run.model` is loaded
+or downloaded. The larger checkpoint is configured but has not been downloaded
+or executed locally. Keep a separate result/artifact destination per model and
+variant; mixed-run CSV appends are rejected. No bulk model loop is introduced.
+
+`run.modules` is the stage selection, with `--modules` as an optional override.
+For example, `[experiment_accuracy]`, `[experiment_perplexity]`, or
+`[experiment_inference]` runs just that experiment against saved inputs.
+`[accuracy, perplexity, inference]` calculates only saved-data summaries.
+`run.datasets` independently limits explicit acquisition/preflight stages.
+For accuracy, `experiments.accuracy.execution.dataset` selects one of the five
+configured tasks. No stage silently downloads inputs or executes another task.
+Add the `model` or `datasets` stage explicitly when those inputs are missing.
+
+## Quantization-cost experiment interface (backend pending)
+
+`experiment_quantization_cost` has a typed dispatch/persistence interface and
+regression tests. **It has no registered real quantizer yet.** Selecting it from
+`run.modules` raises `NotImplementedError` before model loading or data transfer;
+it never substitutes the original dummy quantizer or fabricated cost values.
+SmoothQuant, OmniQuant, and SpinQuant implementations, quantized-checkpoint
+restoration, method-specific settings, and method environments remain separate
+modules. No real quantization-cost run has been claimed or performed here.
+
+`BaseMeasuredQuantizer` is the backend contract. One successful invocation must
+include calibration and optimization, publish the requested native artifact,
+and return elapsed seconds and the CUDA allocator peak from the process doing
+the quantization, plus its process ID, device, Torch version, and measurement
+scope. Your notebook runs OmniQuant/SpinQuant in child processes: the parent's
+CUDA peak is not their peak. Their future adapters must instrument the child and
+preserve model-call observations during calibration/optimization. The outer
+controller observations currently describe the host invocation only.
+
+The pipeline owns raw calibration text reading, result CSV I/O, artifact path
+selection, and baseline loading. Config chooses the source split/text column,
+blank filtering, raw text-pool limit, repetition count, pending-repetition limit,
+and output/artifact paths. The raw pool limit is not a claim about a method's
+calibration token-window sample count; those algorithm settings come with each
+backend. Every repetition starts from the full baseline, never the previously
+quantized model. Model-loading time is outside backend quantization timing.
+Subprocess adapters must also establish their own loading/measurement boundary
+without leaving an unnecessary parent GPU model resident; this is part of their
+unimplemented integration, not established by the interface tests.
+
+Successful invocation measurements and host start/end observations are flushed
+and fsynced immediately. A failed invocation has no result row and is retried
+with a fresh baseline. Completed repetitions are skipped. Existing artifacts
+without saved measurements warn and stop: elapsed time for past work cannot be
+reconstructed. Inspect partial artifacts after failures or select a fresh target;
+there is no automatic deletion, overwrite, or invented measurement.
+
+```bash
+# Always-available interface tests; synthetic backend is test-only:
+bash scripts/smoke_quantization_experiment.sh
+# Future real stage, once a measured backend is implemented/registered:
+python -m src.pipeline_runner --config configs/acquisition.yaml --modules experiment_quantization_cost
+# Existing calculator remains usable now with genuine saved measurements:
+python -m src.pipeline_runner --config configs/acquisition.yaml --modules quantization_cost
+```
+
+Tests verify whole-invocation result persistence, fresh baseline reloads, resume,
+failed-call retry, artifact checks, config signatures, backend process provenance,
+and data-only benchmark handoff. They explicitly test failure for the absent real
+backend. Missing GPU peaks remain empty for diagnostic data; the paper benchmark
+requires them by default. No algorithm, CUDA, child-process instrumentation, or
+quantized-artifact loader is validated by these interface tests.
+
+## Configurable observation within each call
+
+An experiment still yields one result per model call. The observer collects
+start/end readings plus optional periodic readings **in memory for that call**,
+then returns them with the result. The pipeline writes one complete flat CSV row
+before starting the next call. There are no live callbacks, journals, standalone
+observer stages, or per-timestamp result rows. An interrupted call can lose its
+own unsaved result/readings; previously saved calls remain available for resume.
+
+The shared `observer` YAML anchor controls the interval, selected metric groups,
+missing-metric policy, metadata selection, and metadata output path. For example:
+
+```yaml
+sampling_interval_seconds: 1.0  # null = start/end only; any positive interval works
+metrics: [cpu_usage, process_memory, process_cpu_time, process_threads, gpu_memory]
+unavailable_metrics: record_null  # or error for required sensors
+```
+
+With a one-second interval, extra fields are `second_1_timestamp`,
+`second_1_elapsed_seconds`, `second_1_process_rss_bytes`, etc. Other intervals use
+`sample_1_*`, `sample_2_*`, etc. These are reading slots at a best-effort cadence;
+use saved timestamps/monotonic elapsed seconds for actual timing, not the column
+number. Short calls have start/end readings and CUDA's allocator peak without
+waiting for another tick. No call duration or number of samples is assumed.
+CUDA synchronization occurs at boundaries, never at each periodic reading.
+
+**Current benchmark calculators intentionally ignore the extra periodic columns.**
+They continue reading only their configured existing summary fields. Timestamped
+observations are retained for diagnostics, checking anomalies, and future data-only
+analysis. The per-call CPU summary uses its own whole-call counter; interval CPU
+percentages remain separate. RSS/VMS readings are snapshots, not a claimed exact
+CPU memory peak. CUDA tensor-memory peak comes from the allocator counter.
+
+When a longer call needs more columns, the pipeline streams existing rows into
+a same-directory temporary CSV, adds blank cells for older calls, writes the new
+row, flushes/fsyncs, and atomically replaces the file. With an unchanged header,
+it appends and flushes/fsyncs normally. Existing values are preserved, although
+file bytes change when columns expand. One writer per output file is required.
+A truncated append tail raises for inspection; no automatic repair or deletion
+is attempted. Very long calls can create wide rows; choose a suitable interval.
+
+Metric groups cover process CPU percentage/time, RSS/VMS, thread count, PyTorch
+GPU allocation/reservation/peak and MPS driver allocation where available, plus
+optional NVIDIA utilization, memory-I/O utilization, temperature, power in watts,
+and SM clock in MHz. NVML device sensors are device-wide and use native sensor
+averaging windows; faster polling does not create finer native measurements.
+Unsupported selected readings are empty with reasons, or raise under `error`.
+Unexpected sampling-worker errors propagate. `nvidia-ml-py` is pinned in the
+optional model requirements and installed by the model Docker target; CPU/MPS
+never invent NVIDIA readings.
+
+A separate flat `<result-stem>_environment.csv` records one environment row per
+execution, linked by `start_environment_id`/`end_environment_id`. Config selects
+hardware, software, model and source metadata, package versions, and allowlisted
+environment variables. Available fields include CPU/core/RAM/OS identity, GPU
+name/UUID/VRAM/compute capability, NVIDIA driver/CUDA versions, Python/Torch and
+requested library versions, Torch execution flags, actual model device/dtype,
+Git revision/dirty status, RNG/precision/determinism flags, and the resolved YAML
+config as a quoted scalar cell. `package_versions: all` records the installed
+distribution inventory; an explicit list restricts it.
+Missing metadata is listed explicitly. Runtime changes are recorded, not silently
+inferred from the config hash; keep environments fixed for research comparisons.
+
+For images without `.git`, stamp the declared source revision with Docker's
+`--build-arg SOURCE_COMMIT="$(git rev-parse HEAD)"`, or set the metadata config's
+`source_commit`. This is recorded separately from an observed checkout revision.
+A changed observation protocol/schema requires a fresh output path; older
+boundary-only results are not silently rewritten into the new measurement protocol.
+
+Run `bash scripts/smoke_observation.sh` for the observer-specific regression,
+and `bash scripts/smoke_all.sh` for the whole SDK-free suite. NVIDIA/MPS sensor
+branches are mocked locally; actual CUDA/driver/container validation still needs
+the node. Sampling can perturb measurements: keep settings matched across models,
+and use boundary-only mode when intentionally measuring monitoring overhead.
+
+### Validation still pending before research runs
+
+- Real NVIDIA execution: model loading/generation, CUDA synchronization and
+  allocator peaks, NVML utilization/memory-I/O/temperature/power/clock readings,
+  and GPU identity/driver metadata. Local sensor tests use mocks.
+- The new periodic observer on a real Apple MPS GPU. Earlier manual MPS model
+  loading/generation checks do not validate this observer update.
+- Docker installation, image builds, and execution on the target Linux/GPU node,
+  including compatibility with its NVIDIA driver and container runtime.
+- Full datasets, the paper's full inference warmup/measurement counts, long
+  collection runs, and the configured larger SmolLM-1.7B checkpoint. Current real
+  production-pipeline checks use small SmolLM-135M/Qwen2.5-0.5B CPU FP16 inputs.
+- Actual quantization adapters and quantized-checkpoint restoration: these are
+  pending implementation in a separate branch, not completed GPU tests.
+
+The current milestone passed 111 tests, Ruff, and strict mypy. Real small-model
+CPU runs checked accuracy, perplexity, inference, continuation, saved-data
+benchmark handoff, and periodic observation, including a one-second Qwen run.
+These checks establish integration behavior, not research performance results.
+Periodic fields remain diagnostic data; current benchmarks do not consume them.
+
+The pre-merge end-to-end recheck passed all 14 CPU FP16 cases: both pretrained
+models against ARC-Easy, ARC-Challenge, PIQA, MMLU, HellaSwag, WikiText2 perplexity,
+and inference. Production CLI runs reused saved inputs, collected one pending
+question/window/measurement at a time, resumed offline without changing earlier
+values, and handed the saved CSVs to their benchmark stages. Accuracy used two
+real source questions per dataset; perplexity used two 128-token windows;
+inference used one warmup per process and two measured iterations. Accuracy and
+inference also passed completed-run model-load skipping. Periodic fields and
+environment links were checked in every case. This recheck used 10 ms sampling
+to exercise header growth; the separate one-second Qwen check is described above.
 
 ## Architecture
 
@@ -197,13 +657,20 @@ is the same.
 
 ### Run Records and Measurements
 
-**Requirement for later experiment implementation:** every model run must
-capture environment observations, regardless of experiment or model variant.
-The observer is not implemented; only the interface and dummy skeleton exist.
-Implement it when building experiments, outside this benchmark-only work.
-Observation will be mandatory, with sampling settings configurable, and saved
-measurements linked to the corresponding call/run identity. Benchmarks only read
-saved measurements; they do not collect observations or invent missing data.
+Every actual accuracy/perplexity/inference model call captures mandatory start/end environment
+observations through `EnvironmentObserver`. The pipeline flattens these samples
+into the same CSV row as the typed score. CPU process RSS/time/threads and
+available device allocation counters are recorded. CUDA exposes allocated,
+reserved, and peak allocated bytes; MPS exposes current and driver allocation,
+with peak left empty. Optional NVML groups collect device utilization and sensor
+readings where supported; unavailable values remain empty with reasons. These are
+start/end and optional periodic snapshots, not a CPU peak-memory measurement.
+Their per-call histories are flattened into the same result row, as described above.
+Device synchronization and CUDA peak reset are explicit YAML settings.
+Benchmarks only read saved measurements.
+
+The original dummy controller example below illustrates its in-memory shape;
+the production accuracy path uses stable `call_id` values and CSV serialization.
 
 Each yielded experiment result receives one unique `run_id`. All observer
 measurements collected during that run are attached to the same record:
@@ -228,10 +695,8 @@ One output with five observer readings produces **one result record containing
 five measurements**, all associated with the same run ID. The controller
 attaches however many measurements the observer returns.
 
-**Note:** This is the current in-memory representation and can change later.
-For example, measurements could be saved as separate rows linked by `run_id`.
-The file format and serialization of timestamps and metric objects are still
-to be decided.
+**Note:** This example belongs to the legacy dummy flow. Production accuracy
+uses one CSV row per choice call, including its start/end timestamps and metrics.
 
 ### Current Status
 
@@ -241,11 +706,11 @@ controller wiring using synthetic results. The dummy experiment currently
 yields results without invoking the model runner; the runner can be exercised
 separately.
 
-Actual model inference, quantization, and system sampling still need
-implementation. Model downloading, shared dataset loading/saving, input preflight
-validation, and accuracy/perplexity/inference/quantization-cost calculations from
-saved CSVs are implemented.
-The other paper benchmark calculations remain on the checklist below.
+Model downloading/loading, shared dataset I/O, per-call accuracy/perplexity/
+inference execution, mandatory boundary observations, and all seven saved-data
+benchmark calculators are implemented. Quantization-cost dispatch/persistence
+has a tested interface, with actual method adapters and quantized-checkpoint
+restoration still pending. CUDA and Docker execution remain unverified locally.
 
 ### Model Links
 
@@ -302,11 +767,11 @@ downloader returns the dataset; the runner saves it once in the shared dataset
 folder. Later experiments load from that folder instead of copying the input.
 There is no backward dependency resolution or catch-and-continue behavior.
 
-The commented `configs/acquisition.yaml` includes the two model sizes named in
-SLMQuant's main tables plus a proposed SmolLM-1.7B extension. It defines all six
-shared datasets and their experiment-specific column mappings. The first module
-configures acquisition and input verification only; execution/quantization config
-will be added alongside those implementations.
+`configs/acquisition.yaml` defines three pinned model checkpoints and all six
+shared datasets with experiment-specific mappings. `run.model`, `run.datasets`,
+and `run.modules` independently select model, explicit acquisition inputs, and
+stages. Execution settings are included; algorithm-specific quantizer settings
+will arrive with their backend implementations.
 
 ### Column mappings
 
@@ -732,7 +1197,7 @@ one warm-up and two measurements per variant; only the smoke test overrides the
 each: mean iteration throughput is 170.6667 tokens/s, pooled throughput is 128
 tokens/s, and measured peak memory is 3000 bytes. These are mock values.
 
-The future experiment producer must synchronize GPU work around timing and reset
+The inference experiment synchronizes GPU work around timing and resets
 the selected memory peak counter per call; this calculator cannot establish that
 from saved numbers. `protocol_id` must identify hardware/software, input identity,
 timing scope, memory-counter choice, storage-file scope, and profiler/counting
@@ -958,7 +1423,7 @@ means, and raw/scaled scores. Source CSVs remain available for further analysis.
 The synthetic fixture has memory/size/inverse-MAC ratios of 2 and a TPS ratio of
 3: the proxy score is 200, while the measured-TPS reading gives about 238.05.
 These are mock inputs, not measured model results. SLMQ_quant is implemented
-below; model execution and observation are outside this branch's scope.
+below; actual execution and observation are described in the experiment sections.
 
 
 ### SLMQ_quant from saved quantization-cost summaries
@@ -1038,5 +1503,6 @@ The synthetic fixture uses times 10/20/40 seconds and peaks 400/200/100 bytes.
 References are 40 seconds and 400 bytes, yielding time/memory ratios (4,1), (2,2),
 and (1,4). These mock values test the calculation without hardware measurements.
 All seven benchmark calculators now have local smoke scripts. Their completion
-means saved data can be analyzed; actual experiments, quantization, environment
-observation, and the GPU execution environment remain later work.
+means saved data can be analyzed. Accuracy, perplexity, inference, and boundary
+observation are now implemented separately. Real quantizer adapters, their method
+environments, and NVIDIA/container validation remain future work.

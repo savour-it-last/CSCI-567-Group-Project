@@ -6,6 +6,7 @@ import logging
 from typing import Any, Generator
 
 from base import BaseExperiment, BaseModelRunner
+from src.experiments.multiple_choice import AccuracyExperiment
 
 
 class DummyExperiment(BaseExperiment):
@@ -23,4 +24,10 @@ class DummyExperiment(BaseExperiment):
 experiments_menu = {
     "dummy": DummyExperiment(),
     # TODO: Add the legitimate ones with model calls
+}
+
+
+# Per-run scoring settings are supplied when constructing a real experiment.
+entry_experiments_menu: dict[str, type[AccuracyExperiment]] = {
+    "accuracy": AccuracyExperiment
 }

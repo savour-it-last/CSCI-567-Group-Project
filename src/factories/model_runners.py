@@ -2,6 +2,7 @@ import logging
 from typing import Any
 
 from base import BaseModelRunner, ModelOutput, TokenUsage
+from src.model_runners.likelihood import LikelihoodModelRunner
 
 
 class DummyModelRunner(BaseModelRunner):
@@ -12,7 +13,8 @@ class DummyModelRunner(BaseModelRunner):
         return ModelOutput(output="dummy output", token_usage=token_usage)
 
 
-model_runner_menu = {
+model_runner_menu: dict[str, BaseModelRunner] = {
     "dummy": DummyModelRunner(),
+    "likelihood": LikelihoodModelRunner(),
     # TODO: add other runners
 }

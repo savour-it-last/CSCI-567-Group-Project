@@ -4,3 +4,9 @@
 torch==2.9.1
 transformers==4.44.2
 accelerate==0.34.2
+# Required by the per-call environment observer (also an Accelerate dependency).
+psutil==7.2.2
+# Paper inference operation counts; optional model runtime only.
+calflops==0.3.2
+# NVIDIA-provided NVML bindings for optional device telemetry (no driver install).
+nvidia-ml-py==13.615.71

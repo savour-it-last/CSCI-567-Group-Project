@@ -49,6 +49,21 @@ class HuggingFaceModelLoader:
             return
         raise ValueError(f"Unsupported model-loading device: {name}")
 
+    @staticmethod
+    def load_tokenizer(
+        tokenizer_path: Path, config: ModelLoadingConfig
+    ) -> LoadedTokenizer:
+        transformers = import_module("transformers")
+        return cast(
+            LoadedTokenizer,
+            transformers.AutoTokenizer.from_pretrained(
+                str(tokenizer_path),
+                trust_remote_code=config.trust_remote_code,
+                local_files_only=config.local_files_only,
+                use_fast=config.use_fast_tokenizer,
+            ),
+        )
+
     def load(
         self, checkpoint: Path, tokenizer_path: Path, config: ModelLoadingConfig
     ) -> ModelBundle:
@@ -62,15 +77,7 @@ class HuggingFaceModelLoader:
             "float32": torch.float32,
             "bfloat16": torch.bfloat16,
         }
-        tokenizer = cast(
-            LoadedTokenizer,
-            transformers.AutoTokenizer.from_pretrained(
-                str(tokenizer_path),
-                trust_remote_code=config.trust_remote_code,
-                local_files_only=config.local_files_only,
-                use_fast=config.use_fast_tokenizer,
-            ),
-        )
+        tokenizer = self.load_tokenizer(tokenizer_path, config)
         model = (
             cast(
                 LoadedModel,

@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel
 
@@ -26,8 +27,29 @@ class ModelConfig(BaseModel):
     allow_patterns: list[str]
 
 
+PipelineModule = Literal[
+    "model",
+    "load",
+    "datasets",
+    "verify",
+    "experiment_accuracy",
+    "experiment_perplexity",
+    "experiment_inference",
+    "experiment_quantization_cost",
+    "accuracy",
+    "perplexity",
+    "inference",
+    "quantization_cost",
+    "slmq_perf",
+    "slmq_infer",
+    "slmq_quant",
+]
+
+
 class RunConfig(BaseModel):
     model: str
+    modules: list[PipelineModule] | None = None
+    datasets: list[str] | None = None
 
 
 class BenchmarkConfig(BaseModel):

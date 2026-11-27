@@ -7,9 +7,12 @@ RUN python -m pip install --no-cache-dir -r requirements.txt
 COPY src/ src/
 COPY base.py .
 COPY configs/ configs/
+# Stamp immutable source provenance when building outside a Git checkout.
+ARG SOURCE_COMMIT=unknown
+ENV PROJECT_SOURCE_COMMIT=${SOURCE_COMMIT}
 ENTRYPOINT ["python", "-m", "src.pipeline_runner"]
 
-# Optional full-checkpoint loading only; NOT the method-specific quantization image.
+# Full-checkpoint loading and scoring calls; no method-specific quantization.
 FROM acquisition AS model_loading
 ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu
 COPY environment/requirements-model-loading.txt environment/
@@ -18,7 +21,7 @@ COPY environment/requirements-model-loading.txt environment/
 RUN python -m pip install --no-cache-dir --index-url "${TORCH_INDEX_URL}" torch==2.9.1 \
     && python -m pip install --no-cache-dir -r environment/requirements-model-loading.txt \
     && python -m pip check
-COPY scripts/check_model_loading_real.py scripts/
+COPY scripts/check_model_loading_real.py scripts/check_accuracy_experiment_real.py scripts/check_perplexity_experiment_real.py scripts/check_inference_experiment_real.py scripts/model_fixture.py scripts/csv_checks.py scripts/__init__.py scripts/
 
 FROM acquisition AS development
 COPY requirement-dev.txt .
