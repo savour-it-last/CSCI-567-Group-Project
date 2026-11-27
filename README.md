@@ -563,6 +563,38 @@ branches are mocked locally; actual CUDA/driver/container validation still needs
 the node. Sampling can perturb measurements: keep settings matched across models,
 and use boundary-only mode when intentionally measuring monitoring overhead.
 
+### Validation still pending before research runs
+
+- Real NVIDIA execution: model loading/generation, CUDA synchronization and
+  allocator peaks, NVML utilization/memory-I/O/temperature/power/clock readings,
+  and GPU identity/driver metadata. Local sensor tests use mocks.
+- The new periodic observer on a real Apple MPS GPU. Earlier manual MPS model
+  loading/generation checks do not validate this observer update.
+- Docker installation, image builds, and execution on the target Linux/GPU node,
+  including compatibility with its NVIDIA driver and container runtime.
+- Full datasets, the paper's full inference warmup/measurement counts, long
+  collection runs, and the configured larger SmolLM-1.7B checkpoint. Current real
+  production-pipeline checks use small SmolLM-135M/Qwen2.5-0.5B CPU FP16 inputs.
+- Actual quantization adapters and quantized-checkpoint restoration: these are
+  pending implementation in a separate branch, not completed GPU tests.
+
+The current milestone passed 111 tests, Ruff, and strict mypy. Real small-model
+CPU runs checked accuracy, perplexity, inference, continuation, saved-data
+benchmark handoff, and periodic observation, including a one-second Qwen run.
+These checks establish integration behavior, not research performance results.
+Periodic fields remain diagnostic data; current benchmarks do not consume them.
+
+The pre-merge end-to-end recheck passed all 14 CPU FP16 cases: both pretrained
+models against ARC-Easy, ARC-Challenge, PIQA, MMLU, HellaSwag, WikiText2 perplexity,
+and inference. Production CLI runs reused saved inputs, collected one pending
+question/window/measurement at a time, resumed offline without changing earlier
+values, and handed the saved CSVs to their benchmark stages. Accuracy used two
+real source questions per dataset; perplexity used two 128-token windows;
+inference used one warmup per process and two measured iterations. Accuracy and
+inference also passed completed-run model-load skipping. Periodic fields and
+environment links were checked in every case. This recheck used 10 ms sampling
+to exercise header growth; the separate one-second Qwen check is described above.
+
 ## Architecture
 
 The following diagram translates the Excalidraw architecture into Mermaid.
