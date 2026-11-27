@@ -4,7 +4,14 @@ from pathlib import Path
 from statistics import fmean, median
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, FiniteFloat, NonNegativeInt, PositiveInt
+from pydantic import (
+    BaseModel,
+    Field,
+    FiniteFloat,
+    NonNegativeInt,
+    PositiveInt,
+    field_validator,
+)
 
 from base import BaseBenchmark
 from src.models.benchmark import RunIdentity, RunKey
@@ -16,7 +23,12 @@ class QuantizationCostRecord(RunIdentity):
     call_id: Annotated[str, Field(min_length=1)]
     repetition: NonNegativeInt
     elapsed_seconds: Annotated[FiniteFloat, Field(gt=0)]
-    peak_gpu_memory_bytes: NonNegativeInt
+    peak_gpu_memory_bytes: NonNegativeInt | None
+
+    @field_validator("peak_gpu_memory_bytes", mode="before")
+    @classmethod
+    def parse_memory(cls, value: object) -> object:
+        return None if value == "" else value
 
 
 class QuantizationCostInputColumns(BaseModel):
@@ -34,6 +46,7 @@ class QuantizationCostInputColumns(BaseModel):
 class QuantizationCostParameters(BaseModel):
     expected_repetitions: PositiveInt
     require_complete_run: bool
+    require_gpu_memory: bool = True
     time_aggregation: Literal["mean", "median"]
 
 
@@ -60,7 +73,7 @@ class QuantizationCostResult(RunIdentity):
     median_elapsed_seconds: Annotated[FiniteFloat, Field(gt=0)]
     min_elapsed_seconds: Annotated[FiniteFloat, Field(gt=0)]
     max_elapsed_seconds: Annotated[FiniteFloat, Field(gt=0)]
-    peak_gpu_memory_bytes: NonNegativeInt
+    peak_gpu_memory_bytes: NonNegativeInt | None
 
 
 class QuantizationCostBenchmark(BaseBenchmark):
@@ -72,6 +85,13 @@ class QuantizationCostBenchmark(BaseBenchmark):
         groups: dict[RunKey, list[QuantizationCostRecord]] = {}
         calls: set[tuple[RunKey, str]] = set()
         for row in data.records:
+            if (
+                data.config.params.require_gpu_memory
+                and row.peak_gpu_memory_bytes is None
+            ):
+                raise ValueError(
+                    "GPU peak memory is required by this quantization protocol"
+                )
             call = (row.key(), row.call_id)
             if call in calls:
                 raise ValueError(f"Duplicate call ID: {row.call_id}")
@@ -112,7 +132,12 @@ class QuantizationCostBenchmark(BaseBenchmark):
                     min_elapsed_seconds=min(durations),
                     max_elapsed_seconds=max(durations),
                     peak_gpu_memory_bytes=max(
-                        row.peak_gpu_memory_bytes for row in records
+                        (
+                            row.peak_gpu_memory_bytes
+                            for row in records
+                            if row.peak_gpu_memory_bytes is not None
+                        ),
+                        default=None,
                     ),
                 )
             )

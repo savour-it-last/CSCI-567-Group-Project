@@ -48,9 +48,15 @@ from src.experiments.perplexity import (
     PerplexityExperiment,
     PerplexityWindowEntry,
 )
+from src.experiments.quantization_cost import (
+    QuantizationCostCallResult,
+    QuantizationCostEntry,
+    QuantizationCostExperiment,
+)
 from src.experiments.text import TextCorpusTokenizer, TextInputValidator
 from src.model_runners.forward import ForwardModelRunner
 from src.model_runners.likelihood import LikelihoodModelRunner
+from src.model_runners.quantization import QuantizationModelRunner
 from src.models.base import ModelBundle, ResultT
 from src.models.benchmark import RunIdentity
 from src.models.config import PipelineModule, TopLevelConfig
@@ -796,6 +802,161 @@ class InferencePipelineRunner:
             )
 
 
+class QuantizationCostPipelineRunner:
+    """Persist whole-invocation measurements supplied by a real measured backend."""
+
+    def __init__(
+        self,
+        config: TopLevelConfig,
+        datasets: PipelineRunner,
+        model_runner: BaseModelRunner,
+        observer: BaseObserver,
+    ) -> None:
+        self.config, self.datasets = config, datasets
+        self.model_runner, self.observer = model_runner, observer
+
+    def run(self) -> None:
+        source = self.config.experiments.quantization_cost
+        if source is None or self.config.model_loading is None:
+            raise ValueError(
+                "Quantization cost execution and model_loading settings are required"
+            )
+        settings = source.execution
+        path = PathUtils.resolve(self.config.top_level_path, settings.output_file)
+        if path.suffix.lower() != ".csv" or settings.artifact_name.is_absolute():
+            raise ValueError(
+                "Cost output must be CSV and artifact_name must be relative"
+            )
+        if path.exists() and not settings.skip_completed_calls:
+            raise FileExistsError(path)
+        dataset = self.datasets.load_split(source.dataset, source.split)
+        fingerprint = getattr(dataset, "_fingerprint", None)
+        if not isinstance(fingerprint, str) or not fingerprint:
+            raise ValueError("Saved dataset fingerprint is required for safe resume")
+        signature = SignatureUtils.digest(
+            {
+                "model": self.config.models[self.config.run.model].model_dump(
+                    mode="json"
+                ),
+                "loading": self.config.model_loading.model_dump(mode="json"),
+                "dataset_fingerprint": fingerprint,
+                "source": source.model_dump(mode="json", exclude={"execution"}),
+                "execution": settings.model_dump(
+                    mode="json",
+                    exclude={
+                        "record_limit",
+                        "skip_completed_calls",
+                        "output_file",
+                        "output_columns",
+                    },
+                ),
+            }
+        )
+        aliases: dict[str, str] = settings.output_columns.model_dump()
+        header = ExperimentCSV.header(QuantizationCostCallResult, aliases)
+        saved = ExperimentCSV.read(
+            path, QuantizationCostCallResult, aliases, header, signature
+        )
+        indices = sorted(row.repetition for row in saved.values())
+        if (
+            indices != list(range(len(indices)))
+            or len(indices) > settings.repetitions
+            or any(
+                row.call_id != f"repetition:{row.repetition}" for row in saved.values()
+            )
+        ):
+            raise ValueError(
+                "Saved quantization repetitions are invalid or noncontiguous"
+            )
+        pending = list(range(len(indices), settings.repetitions))
+        if settings.record_limit is not None:
+            pending = pending[: settings.record_limit]
+        if not pending:
+            logging.warning(
+                "All quantization repetitions complete; model loading skipped"
+            )
+            return
+        texts: list[str] = []
+        for raw in dataset:
+            if (
+                settings.calibration_record_limit is not None
+                and len(texts) >= settings.calibration_record_limit
+            ):
+                break
+            if not isinstance(raw, Mapping):
+                raise TypeError("Expected calibration rows with named fields")
+            text = RowUtils.read_column(raw, source.text_column)
+            if not isinstance(text, str):
+                raise ValueError(
+                    "The configured calibration text column must contain text"
+                )
+            if settings.drop_blank_text and not text.strip():
+                continue
+            texts.append(text)
+        if not texts:
+            raise ValueError("No configured calibration text records")
+        identity = RunIdentity(
+            model=self.config.run.model,
+            variant=settings.variant,
+            dataset=source.dataset,
+            split=source.split,
+            protocol_id=settings.protocol_id,
+        )
+        controller = EntryController(self.observer)
+        experiment = QuantizationCostExperiment()
+        for repetition in pending:
+            artifact = PathUtils.resolve(
+                self.config.top_level_path,
+                settings.artifacts_path
+                / f"repetition_{repetition}"
+                / settings.artifact_name,
+            )
+            if artifact.exists():
+                logging.warning(
+                    "Artifact exists without a saved cost record; cannot remeasure past work, skipping: %s",
+                    artifact,
+                )
+                return
+            artifact.parent.mkdir(parents=True, exist_ok=True)
+            entry = QuantizationCostEntry(
+                **identity.model_dump(),
+                call_id=f"repetition:{repetition}",
+                entry_id=f"repetition:{repetition}",
+                run_signature=signature,
+                repetition=repetition,
+                artifact_path=artifact,
+                calibration_texts=texts,
+            )
+            # Each repetition starts from the full baseline; never requantize a mutated model.
+            bundle = ModelLoadingPipelineRunner(
+                self.config, HuggingFaceModelLoader()
+            ).run()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            mode = "a" if path.exists() else "x"
+            with path.open(mode, encoding="utf-8", newline="") as stream:
+                writer = csv.DictWriter(stream, fieldnames=header)
+                if mode == "x":
+                    writer.writeheader()
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                for observed in controller.run_entries(
+                    [entry], experiment, bundle, self.model_runner
+                ):
+                    if not observed.result.artifact_path.exists():
+                        raise FileNotFoundError(observed.result.artifact_path)
+                    writer.writerow(
+                        ExperimentCSV.row(
+                            observed.result, observed.observations, aliases
+                        )
+                    )
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                    logging.info(
+                        "Saved quantization invocation: %s", observed.result.call_id
+                    )
+            del bundle
+
+
 class BenchmarkPipelineRunner:
     """Read saved data, invoke the production benchmark, and write its results."""
 
@@ -1014,6 +1175,7 @@ class PipelineCLI:
                 "experiment_accuracy",
                 "experiment_perplexity",
                 "experiment_inference",
+                "experiment_quantization_cost",
             )
         ):
             from src.datasets.dataset_downloader import DatasetDownloader
@@ -1065,6 +1227,27 @@ class PipelineCLI:
             InferencePipelineRunner(config, runner, ForwardModelRunner(), observer).run(
                 bundle
             )
+        if "experiment_quantization_cost" in modules:
+            from src.factories.measured_quantizers import measured_quantizer_menu
+
+            cost = config.experiments.quantization_cost
+            if cost is None or config.model_loading is None:
+                raise ValueError(
+                    "Quantization cost execution and model_loading settings are required"
+                )
+            backend = measured_quantizer_menu.get(cost.execution.quantizer)
+            if backend is None:
+                raise NotImplementedError(
+                    f"Measured quantizer {cost.execution.quantizer!r} is not implemented; no cost measurement can be produced"
+                )
+            # Cost repetitions reload independently; release any explicitly loaded bundle.
+            bundle = None
+            observer = EnvironmentObserver(
+                config.model_loading.device, cost.execution.observer
+            )
+            QuantizationCostPipelineRunner(
+                config, runner, QuantizationModelRunner(backend), observer
+            ).run()
         if "accuracy" in modules:
             from src.factories.benchmarks import benchmark_menu
 

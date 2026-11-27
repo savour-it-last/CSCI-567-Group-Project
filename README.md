@@ -418,6 +418,59 @@ and completed-run skip. These used one warmup per process and two measurements.
 Short CPU smoke timings validate integration; they are not GPU performance evidence. CUDA observation/timing, Docker execution,
 quantized-kernel profiler support, and the full paper 10/100 run remain unverified.
 
+## Quantization-cost experiment interface (backend pending)
+
+`experiment_quantization_cost` has a typed dispatch/persistence interface and
+regression tests. **It has no registered real quantizer yet.** Selecting it from
+`run.modules` raises `NotImplementedError` before model loading or data transfer;
+it never substitutes the original dummy quantizer or fabricated cost values.
+SmoothQuant, OmniQuant, and SpinQuant implementations, quantized-checkpoint
+restoration, method-specific settings, and method environments remain separate
+modules. No real quantization-cost run has been claimed or performed here.
+
+`BaseMeasuredQuantizer` is the backend contract. One successful invocation must
+include calibration and optimization, publish the requested native artifact,
+and return elapsed seconds and the CUDA allocator peak from the process doing
+the quantization, plus its process ID, device, Torch version, and measurement
+scope. Your notebook runs OmniQuant/SpinQuant in child processes: the parent's
+CUDA peak is not their peak. Their future adapters must instrument the child and
+preserve model-call observations during calibration/optimization. The outer
+controller observations currently describe the host invocation only.
+
+The pipeline owns raw calibration text reading, result CSV I/O, artifact path
+selection, and baseline loading. Config chooses the source split/text column,
+blank filtering, raw text-pool limit, repetition count, pending-repetition limit,
+and output/artifact paths. The raw pool limit is not a claim about a method's
+calibration token-window sample count; those algorithm settings come with each
+backend. Every repetition starts from the full baseline, never the previously
+quantized model. Model-loading time is outside backend quantization timing.
+Subprocess adapters must also establish their own loading/measurement boundary
+without leaving an unnecessary parent GPU model resident; this is part of their
+unimplemented integration, not established by the interface tests.
+
+Successful invocation measurements and host start/end observations are flushed
+and fsynced immediately. A failed invocation has no result row and is retried
+with a fresh baseline. Completed repetitions are skipped. Existing artifacts
+without saved measurements warn and stop: elapsed time for past work cannot be
+reconstructed. Inspect partial artifacts after failures or select a fresh target;
+there is no automatic deletion, overwrite, or invented measurement.
+
+```bash
+# Always-available interface tests; synthetic backend is test-only:
+bash scripts/smoke_quantization_experiment.sh
+# Future real stage, once a measured backend is implemented/registered:
+python -m src.pipeline_runner --config configs/acquisition.yaml --modules experiment_quantization_cost
+# Existing calculator remains usable now with genuine saved measurements:
+python -m src.pipeline_runner --config configs/acquisition.yaml --modules quantization_cost
+```
+
+Tests verify whole-invocation result persistence, fresh baseline reloads, resume,
+failed-call retry, artifact checks, config signatures, backend process provenance,
+and data-only benchmark handoff. They explicitly test failure for the absent real
+backend. Missing GPU peaks remain empty for diagnostic data; the paper benchmark
+requires them by default. No algorithm, CUDA, child-process instrumentation, or
+quantized-artifact loader is validated by these interface tests.
+
 ## Architecture
 
 The following diagram translates the Excalidraw architecture into Mermaid.

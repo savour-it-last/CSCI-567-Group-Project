@@ -8,6 +8,7 @@ from typing import Generic, Protocol, Self, TypeVar
 from pydantic import BaseModel
 
 from base import BaseModelRunner, EnvironmentMetrics
+from src.models.quantization import QuantizationMeasurement, QuantizationRequest
 
 
 class ModelParameter(Protocol):
@@ -64,3 +65,17 @@ class BaseEntryExperiment(ABC, Generic[EntryT, ResultT]):
 class ObservedEntryResult(Generic[ResultT]):
     result: ResultT
     observations: dict[datetime, EnvironmentMetrics]
+
+
+class BaseMeasuredQuantizer(ABC):
+    @abstractmethod
+    def quantize(
+        self, model: ModelBundle, request: QuantizationRequest
+    ) -> QuantizationMeasurement:
+        """Run a fresh quantization including calibration/optimization; never reuse an artifact.
+
+        Measure wall time and GPU allocator peak in the process doing the work.
+        Subprocess adapters must instrument that child, not report parent counters.
+        Publish the requested native artifact only on success. Forward-call
+        observations inside calibration/optimization belong to the adapter.
+        """

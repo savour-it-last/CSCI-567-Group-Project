@@ -367,6 +367,41 @@ experiments:
         model_storage_bytes: stored_bytes
         model_parameters: parameter_count
         macs: mac_count
+  quantization_cost:
+    # Interface milestone only: real measured method adapters are not implemented.
+    # The CLI raises for an unregistered backend; it never uses dummy costs.
+    dataset: wikitext2
+    split: train
+    text_column: text
+    execution:
+      quantizer: smoothquant
+      variant: smoothquant_w8a8
+      protocol_id: quantization_full_invocation_v1
+      output_file: results/quantization_cost.csv
+      # Changes with model/method. A fresh subfolder is assigned per repetition.
+      artifacts_path: models/quantized/smollm135m/smoothquant_w8a8
+      artifact_name: checkpoint
+      skip_completed_calls: true
+      record_limit: 1
+      # OUR explicit choice: paper does not state quantization repeat count.
+      repetitions: &quantization_repetitions 1
+      # Raw nonblank text pool handed to the backend, NOT its token-window sample
+      # count or optimizer settings. Method-specific config comes with adapters.
+      calibration_record_limit: 128
+      drop_blank_text: true
+      observer:
+        synchronize_device: true
+        reset_cuda_peak_memory: true
+      output_columns: &quantization_result_columns
+        model: model
+        variant: variant
+        dataset: dataset
+        split: split
+        protocol_id: protocol_id
+        call_id: call_id
+        repetition: repetition
+        elapsed_seconds: quantization_elapsed_s
+        peak_gpu_memory_bytes: quantization_peak_bytes
 
 
 # Benchmarking reads saved data only: no model/dataset download is required.
@@ -440,21 +475,12 @@ benchmarks:
     # These are saved observations; this benchmark never quantizes a model.
     input_files: [quantization_cost.csv]
     output_file: quantization_cost.csv
-    columns:
-      # These mappings change with the producer's CSV headers, not Python code.
-      model: model
-      variant: variant
-      dataset: dataset
-      split: split
-      protocol_id: protocol_id
-      call_id: call_id
-      repetition: repetition
-      elapsed_seconds: quantization_elapsed_s
-      peak_gpu_memory_bytes: quantization_peak_bytes
+    columns: *quantization_result_columns
     params:
       # OUR explicit single-invocation setting: the paper does not state repeats.
       # Increase this to summarize repeated completed quantizations of one model.
-      expected_repetitions: 1
+      expected_repetitions: *quantization_repetitions
+      require_gpu_memory: true
       # false permits a prefix of completed repetitions and marks it incomplete.
       # It never treats an unfinished quantization invocation as a completed one.
       require_complete_run: true

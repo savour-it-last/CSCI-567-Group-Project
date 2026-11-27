@@ -35,6 +35,7 @@ PipelineModule = Literal[
     "experiment_accuracy",
     "experiment_perplexity",
     "experiment_inference",
+    "experiment_quantization_cost",
     "accuracy",
     "perplexity",
     "inference",
