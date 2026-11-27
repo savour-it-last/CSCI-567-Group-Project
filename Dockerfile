@@ -13,6 +13,7 @@ FROM acquisition AS development
 COPY requirement-dev.txt .
 RUN python -m pip install --no-cache-dir -r requirement-dev.txt
 COPY scripts/ scripts/
+COPY setup.sh .
 COPY tests/ tests/
 COPY pyproject.toml .
-ENTRYPOINT ["bash", "scripts/smoke_acquisition.sh"]
+ENTRYPOINT ["bash", "scripts/smoke_all.sh"]

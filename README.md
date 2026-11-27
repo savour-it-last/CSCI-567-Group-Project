@@ -25,6 +25,20 @@ pip install -r requirements.txt
 bash scripts/run.sh --config configs/acquisition.yaml --modules model datasets verify
 ```
 
+## Benchmarking milestone
+
+Seven data-only calculators are implemented: accuracy, perplexity, inference,
+quantization cost, SLMQ_perf, SLMQ_infer, and SLMQ_quant. One YAML config controls
+paths, column mappings, and calculation settings. Stages exchange saved CSVs;
+select stages with `bash scripts/run.sh --config configs/acquisition.yaml --modules accuracy`,
+for example.
+
+Local checks: `bash scripts/smoke_all.sh` runs all tests, Ruff, strict mypy, and
+shell syntax checks. The Docker development target uses the same entry point.
+Each calculator also has a `scripts/smoke_*.sh` check.
+Model execution, quantization, mandatory observation, and GPU setup remain later
+experiment work. Paper interpretation differences are documented below.
+
 ## Architecture
 
 The following diagram translates the Excalidraw architecture into Mermaid.
