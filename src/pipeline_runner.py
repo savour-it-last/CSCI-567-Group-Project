@@ -345,6 +345,7 @@ class AccuracyPipelineRunner:
                     source.columns,
                     settings,
                     signature,
+                    source.prompt,
                 )
             )
             question_id = entries[0].entry_id
@@ -401,6 +402,11 @@ class AccuracyPipelineRunner:
                 ),
                 "loading": self.config.model_loading.model_dump(mode="json"),
                 "columns": source.columns.model_dump(mode="json"),
+                **(
+                    {"prompt": source.prompt.model_dump(mode="json")}
+                    if source.prompt is not None
+                    else {}
+                ),
                 "dataset_fingerprint": fingerprint,
                 "execution": settings.model_dump(
                     mode="json",

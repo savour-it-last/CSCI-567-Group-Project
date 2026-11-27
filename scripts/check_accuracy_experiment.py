@@ -246,6 +246,39 @@ class AccuracyExperimentChecks(unittest.TestCase):
         self.assertEqual(saved[0]["entry_id"], "0")
         self.assertEqual(saved[0]["reference_choice"], "0")
 
+    def test_mmlu_prompt_displays_labels_but_scores_full_choice_text(self) -> None:
+        rows = [
+            {
+                "question": "What is two plus two?",
+                "choices": ["one", "two", "three", "four"],
+                "answer": 3,
+                "subject": "elementary_mathematics",
+            }
+        ]
+        DatasetDict({"test": Dataset.from_list(rows)}).save_to_disk(
+            str(self.root / "datasets/mmlu")
+        )
+        self.job.dataset = "mmlu"
+        self.run_pipeline(ScoringFixture(self.path))
+        saved = self.saved()
+        self.assertEqual(len(saved), 4)
+        self.assertEqual(
+            saved[0]["context"],
+            "Question: What is two plus two?\nChoices:\nA. one\nB. two\nC. three\nD. four\nAnswer:",
+        )
+        self.assertEqual(saved[-1]["continuation"], " four")
+        self.assertEqual(saved[-1]["reference_choice"], "3")
+        self.assertEqual(saved[-1]["category"], "elementary_mathematics")
+        prompt = self.config.experiments.accuracy.datasets["mmlu"].prompt
+        assert prompt is not None
+        prompt.display_labels = ["A", "B"]
+        with self.assertRaisesRegex(ValueError, "settings or dataset differ"):
+            self.run_pipeline(ScoringFixture(self.path))
+        self.path.unlink()
+        with self.assertRaisesRegex(ValueError, "display labels"):
+            self.run_pipeline(ScoringFixture(self.path))
+        self.assertFalse(self.path.exists())
+
     def test_omitted_limit_means_all_pending_and_zero_is_invalid(self) -> None:
         fields = self.job.model_dump()
         fields.pop("record_limit")

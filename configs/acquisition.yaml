@@ -79,13 +79,13 @@ datasets:
     folder: arc_easy
     data_files: null
     trust_remote_code: false
-#   mmlu:
-#     source: cais/mmlu
-#     subset: all
-#     revision: main
-#     folder: mmlu
-#     data_files: null
-#     trust_remote_code: false
+  mmlu:
+    source: cais/mmlu
+    subset: all
+    revision: c30699e8356da336a370243923dbaf21066bb9fe
+    folder: mmlu
+    data_files: null
+    trust_remote_code: false
 #   arc_easy:
 #     source: allenai/ai2_arc
 #     subset: ARC-Easy
@@ -157,6 +157,22 @@ experiments:
           choice_labels: null
           entry_id: null
           category: null
+      mmlu:
+        split: test
+        columns:
+          question: question
+          choices: [choices]
+          answer: answer
+          choice_labels: null
+          entry_id: null
+          category: subject
+        prompt:
+          # Upstream bundled Hendrycks task shows labeled choices in context,
+          # but scores the FULL choice text as continuation, not just A/B/C/D.
+          template: "Question: {question}\nChoices:\n{choices}\nAnswer:"
+          choice_template: "{label}. {choice}"
+          choice_separator: "\n"
+          display_labels: [A, B, C, D]
     execution:
       dataset: arc_easy
       # One model/variant per invocation; choose a separate output per paper run.

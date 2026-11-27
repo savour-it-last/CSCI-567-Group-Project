@@ -26,9 +26,17 @@ class AccuracyColumns(BaseModel):
     category: str | None = None
 
 
+class AccuracyPromptConfig(BaseModel):
+    template: str
+    choice_template: str
+    choice_separator: str
+    display_labels: list[str] | None
+
+
 class AccuracyInputConfig(BaseModel):
     split: str
     columns: AccuracyColumns
+    prompt: AccuracyPromptConfig | None = None
 
 
 class AccuracyExecutionConfig(BaseModel):
@@ -148,6 +156,7 @@ class AccuracyEntryBuilder:
         columns: AccuracyColumns,
         settings: AccuracyExecutionConfig,
         signature: str,
+        prompt: AccuracyPromptConfig | None = None,
     ) -> Generator[AccuracyChoiceEntry, None, None]:
         parsed = AccuracyInputValidator.parse(row, columns)
         entry_id = (
@@ -168,8 +177,27 @@ class AccuracyEntryBuilder:
         )
         if not isinstance(category, str) or not category:
             raise ValueError("Configured category must be nonempty text")
-        context = settings.context_prefix + settings.prompt_template.format(
-            question=parsed.question, choices="\n".join(parsed.choices)
+        template = settings.prompt_template
+        rendered_choices = "\n".join(parsed.choices)
+        if prompt is not None:
+            template = prompt.template
+            if prompt.display_labels is not None and (
+                len(prompt.display_labels) != len(parsed.choices)
+                or len(set(prompt.display_labels)) != len(prompt.display_labels)
+                or any(not label for label in prompt.display_labels)
+            ):
+                raise ValueError(
+                    "Prompt display labels must uniquely match all choices"
+                )
+            displayed: list[str] = []
+            for index, choice in enumerate(parsed.choices):
+                fields: dict[str, object] = {"index": index, "choice": choice}
+                if prompt.display_labels is not None:
+                    fields["label"] = prompt.display_labels[index]
+                displayed.append(prompt.choice_template.format_map(fields))
+            rendered_choices = prompt.choice_separator.join(displayed)
+        context = settings.context_prefix + template.format(
+            question=parsed.question, choices=rendered_choices
         )
         for index, raw_choice in enumerate(parsed.choices):
             choice = raw_choice.strip() if settings.strip_choices else raw_choice

@@ -246,6 +246,21 @@ when downloading. The pinned original Hub source requires its loading script
 source ID column, stable source ordinals identify questions. Dataset/prompt
 settings must match across compared model variants.
 
+### MMLU selection
+
+Select `execution.dataset: mmlu` and acquire only `run.datasets: [mmlu]` when needed.
+The pinned `cais/mmlu` all-subject test split maps `subject` to category and uses
+source ordinals for IDs. Its dataset-specific prompt explicitly formats A/B/C/D
+choices in the context. Following the bundled
+[Hendrycks adapter](https://github.com/OpenGVLab/OmniQuant/blob/main/lm_eval/tasks/hendrycks_test.py),
+continuations are FULL choice texts with a leading space, not answer letters.
+This distinction is protocol-specific and differs from other MMLU evaluators.
+The example remains zero-shot; exact paper few-shot settings are unreported.
+Set the existing benchmark aggregation to `macro` for equal subject weights or
+`micro` for equal question weights, and keep that choice fixed across variants.
+Prompt templates, choice display templates/separators, and display labels live in
+the dataset's `prompt` config; changes reject incompatible resume before calls.
+
 ## Second experiment: WikiText2 perplexity
 
 `experiment_perplexity` reads the configured text column from the original saved
