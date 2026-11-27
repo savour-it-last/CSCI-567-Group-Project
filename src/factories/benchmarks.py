@@ -3,6 +3,7 @@ from typing import Any, Generator
 
 from base import BaseBenchmark
 from src.benchmarks.accuracy import AccuracyBenchmark
+from src.benchmarks.inference import InferenceBenchmark
 from src.benchmarks.perplexity import PerplexityBenchmark
 
 
@@ -18,5 +19,6 @@ benchmark_menu: dict[str, BaseBenchmark] = {
     "dummy": DummyBenchmark(),
     "accuracy": AccuracyBenchmark(),
     "perplexity": PerplexityBenchmark(),
+    "inference": InferenceBenchmark(),
     # TODO: Add other benchmarks
 }

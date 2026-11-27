@@ -213,6 +213,7 @@ class AccuracyChecks(unittest.TestCase):
                 skip_existing_outputs=True,
                 accuracy=self.config(),
                 perplexity=None,
+                inference=None,
             )
             assert stage.accuracy is not None
             pipeline_config = PipelineRunner.read_config(

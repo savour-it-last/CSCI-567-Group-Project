@@ -11,6 +11,7 @@ import yaml
 
 from base import BaseBenchmark
 from src.benchmarks.accuracy import AccuracyInput, AccuracyRecord
+from src.benchmarks.inference import InferenceInput, InferenceRecord
 from src.benchmarks.perplexity import PerplexityInput, PerplexityRecord
 from src.experiments.multiple_choice import AccuracyInputValidator
 from src.experiments.text import TextInputValidator
@@ -208,6 +209,21 @@ class BenchmarkPipelineRunner:
         rows = list(self.benchmark.run(PerplexityInput(config=config, records=records)))
         self._write_results(destination, rows)
 
+    def run_inference(self) -> None:
+        stage = self.config.benchmarks
+        if stage is None or stage.inference is None:
+            raise ValueError("Inference benchmarking requires benchmarks.inference")
+        config = stage.inference
+        destination = self._output_path(config.output_file)
+        if destination is None:
+            return
+        records = [
+            InferenceRecord.model_validate(row)
+            for row in self._read_rows(config.input_files, config.columns.model_dump())
+        ]
+        rows = list(self.benchmark.run(InferenceInput(config=config, records=records)))
+        self._write_results(destination, rows)
+
 
 class PipelineCLI:
     """Translate command-line selections into one pipeline invocation."""
@@ -218,7 +234,14 @@ class PipelineCLI:
         parser.add_argument(
             "--modules",
             nargs="+",
-            choices=["model", "datasets", "verify", "accuracy", "perplexity"],
+            choices=[
+                "model",
+                "datasets",
+                "verify",
+                "accuracy",
+                "perplexity",
+                "inference",
+            ],
             required=True,
         )
         arguments = parser.parse_args()
@@ -245,6 +268,13 @@ class PipelineCLI:
                 config, benchmark_menu["perplexity"]
             )
             benchmark_runner.run_perplexity()
+        if "inference" in arguments.modules:
+            from src.factories.benchmarks import benchmark_menu
+
+            benchmark_runner = BenchmarkPipelineRunner(
+                config, benchmark_menu["inference"]
+            )
+            benchmark_runner.run_inference()
 
 
 if __name__ == "__main__":

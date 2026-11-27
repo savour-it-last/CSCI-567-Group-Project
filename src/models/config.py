@@ -3,6 +3,7 @@ from pathlib import Path
 from pydantic import BaseModel
 
 from src.benchmarks.accuracy import AccuracyBenchmarkConfig
+from src.benchmarks.inference import InferenceBenchmarkConfig
 from src.benchmarks.perplexity import PerplexityBenchmarkConfig
 from src.datasets.datasets import DatasetConfig
 from src.experiments.experiments import ExperimentsConfig
@@ -30,6 +31,7 @@ class BenchmarkConfig(BaseModel):
     skip_existing_outputs: bool
     accuracy: AccuracyBenchmarkConfig | None
     perplexity: PerplexityBenchmarkConfig | None
+    inference: InferenceBenchmarkConfig | None
 
 
 class TopLevelConfig(BaseModel):

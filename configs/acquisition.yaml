@@ -208,3 +208,43 @@ benchmarks:
       # They agree for equal target counts (as in full fixed-size OmniQuant windows).
       # The paper does not specify its exact window/stride/remainder policy.
       aggregation: token_weighted
+  inference:
+    # This is what they did: WikiText2 inference timing, GPU memory, size, and MACs.
+    # Our saved-call CSV schema separates warmups from measurements explicitly.
+    input_files: [inference.csv]
+    output_file: inference.csv
+    columns:
+      # Logical role -> actual CSV header; change these for the producer's headers.
+      model: model
+      variant: variant
+      dataset: dataset
+      split: split
+      protocol_id: protocol_id
+      call_id: call_id
+      entry_id: entry_id
+      phase: phase
+      iteration: iteration
+      batch_size: batch_size
+      sequence_length: sequence_length
+      processed_tokens: tokens
+      elapsed_seconds: latency_s
+      peak_gpu_memory_bytes: gpu_peak_bytes
+      # Save both explicitly: their Calflops 'model size' is not clearly defined.
+      model_storage_bytes: stored_bytes
+      model_parameters: parameter_count
+      macs: mac_count
+    params:
+      # These stay fixed across compared models because they used these settings.
+      batch_size: 1
+      sequence_length: 128
+      warmup_iterations: 10
+      measured_iterations: 100
+      # They used one fixed input sequence. false permits different text windows
+      # of the SAME configured shape when intentionally testing another protocol.
+      require_fixed_input: true
+      # true requires every configured iteration. false permits partial saved
+      # runs, reports actual counts, and marks complete_run as false.
+      require_complete_run: true
+      # They describe tokens/s averaged over iterations; this is our explicit
+      # reading. Also report total_tokens_over_time without overwriting either.
+      throughput_aggregation: mean_iteration

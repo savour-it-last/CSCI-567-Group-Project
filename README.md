@@ -125,7 +125,8 @@ separately.
 
 Actual model inference, quantization, and system sampling still need
 implementation. Model downloading, shared dataset loading/saving, input preflight
-validation, and accuracy/perplexity calculations from saved CSVs are implemented.
+validation, and accuracy/perplexity/inference calculations from saved CSVs are
+implemented.
 The other paper benchmark calculations remain on the checklist below.
 
 ### Model Links
@@ -451,7 +452,9 @@ time:
   HellaSwag. Each task still needs its actual saved experiment outputs.
 - [x] WikiText2 perplexity calculator from saved per-window losses and counts.
   Actual model scoring remains to be implemented.
-- [ ] Inference throughput/timing, peak GPU memory, model storage, and MAC reports.
+- [x] Inference throughput/timing, peak GPU memory, model storage, parameter count,
+  and MAC reports from saved call measurements. Actual GPU measurement remains
+  to be implemented.
 - [ ] Quantization time and peak GPU memory reports.
 - [ ] SLMQ_perf, SLMQ_infer, and SLMQ_quant aggregate scores, with explicit
   configuration/documentation for any ambiguous formula interpretation.
@@ -526,3 +529,98 @@ window length, stride, remainder handling, masking, tokenizer revision, and loss
 units must be explicit and represented by `protocol_id`; do not silently mix
 records from different evaluation setups. This module only summarizes saved
 measurements and does not choose tokenization or construct windows.
+
+
+### Inference benchmarking from saved calls
+
+Run `bash scripts/smoke_inference.sh` locally. It exercises the production
+calculator and CLI on synthetic CSV measurements without a model or GPU. The
+same reader and calculation classes will consume the actual experiment outputs.
+The production stage is selected with:
+
+```bash
+bash scripts/run.sh --config configs/acquisition.yaml --modules inference
+# Select any combination when the corresponding saved inputs are available:
+bash scripts/run.sh --config configs/acquisition.yaml --modules accuracy perplexity inference
+```
+
+The SAME YAML contains `benchmarks.inference.input_files`, `output_file`, every
+source-column mapping under `columns`, and all protocol/summary choices under
+`params`. No research setting is supplied by a Python default:
+
+```yaml
+params:
+  batch_size: 1
+  sequence_length: 128
+  warmup_iterations: 10
+  measured_iterations: 100
+  require_fixed_input: true
+  require_complete_run: true
+  throughput_aggregation: mean_iteration
+```
+
+[Paper section 4.2](https://arxiv.org/html/2511.13023v1#S4.SS2) uses the fixed
+WikiText2 input and shape/count settings above. `mean_iteration` is our explicit
+reading of its description of averaged tokens/s. We also report
+`total_tokens_over_time`: total measured tokens / total measured seconds. These
+are different statistics; the latter can instead be selected as the primary
+`tokens_per_second` via `throughput_aggregation`. Warm-ups contribute to neither
+throughput, latency summaries, nor reported measured peak memory.
+
+One CSV row represents one forward call, including warm-ups. The required
+logical fields are the shared run identity plus:
+
+| Field | Saved meaning |
+| --- | --- |
+| `call_id` | Unique call ID within a model/variant/dataset/split/protocol. |
+| `entry_id` | Input-window identity; repeats when reusing the fixed input. |
+| `phase` | `warmup` or `measured`. |
+| `iteration` | Zero-based index **within its phase**. |
+| `batch_size`, `sequence_length` | Actual input shape, checked against YAML. |
+| `processed_tokens` | Input tokens processed by this forward call; must equal the configured batch size times sequence length. |
+| `elapsed_seconds` | Positive finite elapsed seconds for this call. |
+| `peak_gpu_memory_bytes` | Call-scoped GPU peak memory, in bytes. |
+| `model_storage_bytes` | Stored model-artifact bytes, repeated as run metadata. |
+| `model_parameters` | Parameter count, kept separately from stored bytes. |
+| `macs` | Multiply-accumulate operation count for one call of this shape. |
+
+Physical header names remain YAML driven, including timings, sizes, IDs, phases,
+and iteration indices. The producer must supply values in the stated units;
+column mapping does not convert milliseconds into seconds or MB into bytes.
+Extra measurement columns may coexist with these. Different model runs may be
+saved in separate files and supplied together; their summaries stay separate.
+
+`require_complete_run: true` checks both configured phase counts. With `false`,
+a partial run may be summarized, with actual/expected counts and `complete_run`
+in the output. Each supplied phase must still be a contiguous prefix starting at
+zero, with no duplicates or extra iterations; at least one measured call is
+required. `require_fixed_input: false` permits different input-window IDs while
+retaining the configured input shape. These policy changes describe a different
+protocol and should use a different `protocol_id`. Invalid measurements,
+duplicate calls, or inconsistent storage/parameter/MAC metadata raise. No records
+are silently repaired or dropped.
+
+The summary also saves total tokens/time, mean/median/min/max latency, population
+latency standard deviation, both throughput statistics, the maximum measured GPU
+peak, stored bytes, parameter count, and MACs per call. Raw saved measurements
+remain available for additional analysis. The synthetic fixture deliberately uses
+one warm-up and two measurements per variant; only the smoke test overrides the
+10/100 counts. For FP16 its measured latencies are 0.5 and 1.5 seconds for 128 tokens
+each: mean iteration throughput is 170.6667 tokens/s, pooled throughput is 128
+tokens/s, and measured peak memory is 3000 bytes. These are mock values.
+
+The future experiment producer must synchronize GPU work around timing and reset
+the selected memory peak counter per call; this calculator cannot establish that
+from saved numbers. `protocol_id` must identify hardware/software, input identity,
+timing scope, memory-counter choice, storage-file scope, and profiler/counting
+convention so incompatible runs are not combined. This is forward input-token
+throughput; it must not be presented as autoregressive generated-token throughput.
+
+Source callout: the paper uses PyTorch memory tools and Calflops, but does not
+identify the precise memory counter, timing synchronization, or what its
+Calflops 'model size' represents. We save artifact bytes and parameter count
+separately and do not infer one from the other. MACs must come from the actual
+profiler; changing quantization bits does not make this calculator invent a
+smaller operation count. The CSV schema and explicit measurement conventions are
+our interface, not a recovered author implementation. The SLMQ_infer composite
+and actual GPU measurement are separate future modules.
