@@ -28,3 +28,22 @@ class RowUtils:
                 raise ValueError(f"Missing configured column: {column}")
             value = cast(Mapping[str, object], value)[key]
         return value
+
+
+class ColumnUtils:
+    @staticmethod
+    def validate_headers(headers: Iterable[str] | None, columns: Iterable[str]) -> None:
+        if headers is None:
+            raise ValueError("CSV header is required")
+        names = list(headers)
+        if len(names) != len(set(names)):
+            raise ValueError("Duplicate CSV headers")
+        missing = set(columns) - set(names)
+        if missing:
+            raise ValueError(f"Missing configured CSV columns: {sorted(missing)}")
+
+    @staticmethod
+    def map_row(
+        row: Mapping[str, object], columns: Mapping[str, str]
+    ) -> dict[str, object]:
+        return {role: row[column] for role, column in columns.items()}

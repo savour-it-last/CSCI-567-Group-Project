@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import csv
-import json
 import logging
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -14,7 +13,7 @@ from src.benchmarks.accuracy import AccuracyInput, AccuracyRecord
 from src.experiments.multiple_choice import AccuracyInputValidator
 from src.experiments.text import TextInputValidator
 from src.models.config import TopLevelConfig
-from src.utils import PathUtils, RowUtils
+from src.utils import ColumnUtils, PathUtils, RowUtils
 
 if TYPE_CHECKING:
     from datasets import Dataset
@@ -147,30 +146,33 @@ class BenchmarkPipelineRunner:
                 "Benchmark output already exists; skipping: %s", destination
             )
             return
-        if destination.suffix not in {".csv", ".jsonl"}:
-            raise ValueError("Benchmark output_file must end in .csv or .jsonl")
+        if destination.suffix.lower() != ".csv":
+            raise ValueError("Benchmark output_file must end in .csv")
         if not config.input_files:
             raise ValueError("Accuracy requires input_files")
 
+        columns: dict[str, str] = config.columns.model_dump()
         records: list[AccuracyRecord] = []
         for filename in config.input_files:
-            with PathUtils.resolve(source, filename).open(encoding="utf-8") as stream:
-                for line in stream:
-                    if line.strip():
-                        records.append(AccuracyRecord.model_validate_json(line))
+            path = PathUtils.resolve(source, filename)
+            if path.suffix.lower() != ".csv":
+                raise ValueError("Accuracy input files must end in .csv")
+            with path.open(encoding="utf-8", newline="") as stream:
+                reader = csv.DictReader(stream)
+                ColumnUtils.validate_headers(reader.fieldnames, columns.values())
+                for row in reader:
+                    records.append(
+                        AccuracyRecord.model_validate(ColumnUtils.map_row(row, columns))
+                    )
         rows = list(self.benchmark.run(AccuracyInput(config=config, records=records)))
         if not rows:
             raise ValueError("Accuracy benchmark returned no results")
         destination.parent.mkdir(parents=True, exist_ok=True)
         # Exclusive creation also prevents accidental overwrite between checks.
         with destination.open("x", encoding="utf-8", newline="") as stream:
-            if destination.suffix == ".csv":
-                writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
-                writer.writeheader()
-                writer.writerows(rows)
-            else:
-                for row in rows:
-                    stream.write(json.dumps(row, allow_nan=False) + "\n")
+            writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+            writer.writeheader()
+            writer.writerows(rows)
 
 
 class PipelineCLI:

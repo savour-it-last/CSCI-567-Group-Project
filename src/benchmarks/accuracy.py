@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field, FiniteFloat, NonNegativeInt, PositiveInt
 from base import BaseBenchmark
 from src.models.benchmark import RunIdentity, RunKey
 
-ScoringRule = Literal["sum", "per_token"]
+ScoringRule = Literal["sum", "per_token", "per_character"]
 
 
 class AccuracyRecord(RunIdentity):
@@ -23,16 +23,40 @@ class AccuracyRecord(RunIdentity):
     reference_choice: NonNegativeInt
     log_probability_sum: Annotated[FiniteFloat, Field(le=0)]
     scored_tokens: PositiveInt
+    choice_characters: PositiveInt
 
 
-class AccuracyBenchmarkConfig(BaseModel):
-    input_files: list[Path]
-    output_file: Path
+class AccuracyInputColumns(BaseModel):
+    # Logical roles stay stable; every physical CSV header comes from YAML.
+    model: str
+    variant: str
+    dataset: str
+    split: str
+    protocol_id: str
+    call_id: str
+    entry_id: str
+    category: str
+    choice_index: str
+    choice_count: str
+    reference_choice: str
+    log_probability_sum: str
+    scored_tokens: str
+    choice_characters: str
+
+
+class AccuracyParameters(BaseModel):
     scoring_rules: list[ScoringRule]
     tie_break: Literal["first", "last", "error"]
     aggregation: Literal["micro", "macro"]
     score_scale: Annotated[FiniteFloat, Field(gt=0)]
     baseline_variant: str | None
+
+
+class AccuracyBenchmarkConfig(BaseModel):
+    input_files: list[Path]
+    output_file: Path
+    columns: AccuracyInputColumns
+    params: AccuracyParameters
 
 
 class AccuracyInput(BaseModel):
@@ -55,15 +79,18 @@ class AccuracyBenchmark(BaseBenchmark):
     """Calculate accuracy from saved scores. Never load models or open files."""
 
     @staticmethod
+    def _score(record: AccuracyRecord, rule: ScoringRule) -> float:
+        if rule == "per_token":
+            return record.log_probability_sum / record.scored_tokens
+        if rule == "per_character":
+            return record.log_probability_sum / record.choice_characters
+        return record.log_probability_sum
+
+    @classmethod
     def _prediction(
-        choices: list[AccuracyRecord], rule: ScoringRule, tie_break: str
+        cls, choices: list[AccuracyRecord], rule: ScoringRule, tie_break: str
     ) -> int:
-        scores = [
-            record.log_probability_sum / record.scored_tokens
-            if rule == "per_token"
-            else record.log_probability_sum
-            for record in choices
-        ]
+        scores = [cls._score(record, rule) for record in choices]
         highest = max(scores)
         winners = [
             record.choice_index
@@ -124,7 +151,7 @@ class AccuracyBenchmark(BaseBenchmark):
         }
 
     def calculate(self, data: AccuracyInput) -> list[AccuracyResult]:
-        config = data.config
+        config = data.config.params
         if not config.scoring_rules or len(set(config.scoring_rules)) != len(
             config.scoring_rules
         ):

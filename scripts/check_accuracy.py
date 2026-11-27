@@ -1,5 +1,4 @@
 import csv
-import json
 import os
 import shutil
 import subprocess
@@ -15,35 +14,60 @@ from src.benchmarks.accuracy import (
     AccuracyBenchmark,
     AccuracyBenchmarkConfig,
     AccuracyInput,
+    AccuracyInputColumns,
+    AccuracyParameters,
     AccuracyRecord,
     AccuracyResult,
 )
 from src.factories.benchmarks import benchmark_menu
 from src.models.config import BenchmarkConfig
 from src.pipeline_runner import PipelineRunner
+from src.utils import ColumnUtils
 
 
 class AccuracyChecks(unittest.TestCase):
     @staticmethod
     def fixture() -> Path:
-        return Path(__file__).resolve().parents[1] / "tests/fixtures/accuracy.jsonl"
+        return Path(__file__).resolve().parents[1] / "tests/fixtures/accuracy.csv"
 
     def records(self) -> list[AccuracyRecord]:
-        return [
-            AccuracyRecord.model_validate_json(line)
-            for line in self.fixture().read_text().splitlines()
-        ]
+        columns: dict[str, str] = self.config().columns.model_dump()
+        with self.fixture().open(newline="") as stream:
+            reader = csv.DictReader(stream)
+            ColumnUtils.validate_headers(reader.fieldnames, columns.values())
+            return [
+                AccuracyRecord.model_validate(ColumnUtils.map_row(row, columns))
+                for row in reader
+            ]
 
     @staticmethod
     def config() -> AccuracyBenchmarkConfig:
         return AccuracyBenchmarkConfig(
-            input_files=[Path("accuracy.jsonl")],
+            input_files=[Path("accuracy.csv")],
             output_file=Path("accuracy.csv"),
-            scoring_rules=["sum", "per_token"],
-            tie_break="first",
-            aggregation="micro",
-            score_scale=100,
-            baseline_variant="fp16",
+            columns=AccuracyInputColumns(
+                model="model",
+                variant="variant",
+                dataset="dataset",
+                split="split",
+                protocol_id="protocol_id",
+                call_id="call_id",
+                entry_id="entry_id",
+                category="category",
+                choice_index="choice_index",
+                choice_count="choice_count",
+                reference_choice="reference_choice",
+                log_probability_sum="choice_logprob",
+                scored_tokens="continuation_token_count",
+                choice_characters="choice_character_count",
+            ),
+            params=AccuracyParameters(
+                scoring_rules=["sum", "per_token", "per_character"],
+                tie_break="first",
+                aggregation="micro",
+                score_scale=100,
+                baseline_variant="fp16",
+            ),
         )
 
     def test_production_factory_scores_and_retention(self) -> None:
@@ -65,6 +89,9 @@ class AccuracyChecks(unittest.TestCase):
         self.assertEqual(raw.accuracy_retention, 0.5)
         self.assertEqual(normalized.scaled_accuracy, 100)
         self.assertEqual(normalized.scaled_accuracy_retention, 100)
+        characters = results[("smoothquant_w8a8", "per_character")]
+        self.assertEqual(characters.scaled_accuracy, 50)
+        self.assertEqual(characters.scaled_accuracy_retention, 50)
         self.assertIsNone(results[("fp16", "sum")].accuracy_retention)
 
     def test_incomplete_and_duplicate_calls_are_rejected(self) -> None:
@@ -94,6 +121,7 @@ class AccuracyChecks(unittest.TestCase):
         row = self.records()[0].model_dump()
         updates: list[dict[str, object]] = [
             {"scored_tokens": 0},
+            {"choice_characters": 0},
             {"log_probability_sum": float("nan")},
         ]
         for update in updates:
@@ -117,13 +145,13 @@ class AccuracyChecks(unittest.TestCase):
                     }
                 )
             )
-        config = self.config().model_copy(
-            update={"baseline_variant": None, "scoring_rules": ["sum"]}
-        )
+        config = self.config()
+        config.params.baseline_variant = None
+        config.params.scoring_rules = ["sum"]
         micro = AccuracyBenchmark().calculate(
             AccuracyInput(config=config, records=records)
         )
-        config.aggregation = "macro"
+        config.params.aggregation = "macro"
         macro = AccuracyBenchmark().calculate(
             AccuracyInput(config=config, records=records)
         )
@@ -134,19 +162,19 @@ class AccuracyChecks(unittest.TestCase):
         records = self.records()[:2]
         for record in records:
             record.log_probability_sum = -1
-        config = self.config().model_copy(
-            update={"baseline_variant": None, "scoring_rules": ["sum"]}
-        )
+        config = self.config()
+        config.params.baseline_variant = None
+        config.params.scoring_rules = ["sum"]
         first = AccuracyBenchmark().calculate(
             AccuracyInput(config=config, records=records)
         )
         self.assertEqual(first[0].accuracy, 1)
-        config.tie_break = "last"
+        config.params.tie_break = "last"
         last = AccuracyBenchmark().calculate(
             AccuracyInput(config=config, records=records)
         )
         self.assertEqual(last[0].accuracy, 0)
-        config.tie_break = "error"
+        config.params.tie_break = "error"
         with self.assertRaisesRegex(ValueError, "Tied"):
             AccuracyBenchmark().calculate(AccuracyInput(config=config, records=records))
 
@@ -157,7 +185,8 @@ class AccuracyChecks(unittest.TestCase):
                 record.log_probability_sum = (
                     -5 if record.choice_index == record.reference_choice else -1
                 )
-        config = self.config().model_copy(update={"scoring_rules": ["sum"]})
+        config = self.config()
+        config.params.scoring_rules = ["sum"]
         with self.assertRaisesRegex(ValueError, "zero baseline"):
             AccuracyBenchmark().calculate(AccuracyInput(config=config, records=records))
 
@@ -176,7 +205,7 @@ class AccuracyChecks(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / "results").mkdir()
-            shutil.copyfile(self.fixture(), root / "results/accuracy.jsonl")
+            shutil.copyfile(self.fixture(), root / "results/accuracy.csv")
             config_path = root / "config.yaml"
             stage = BenchmarkConfig(
                 input_path=Path("results"),
@@ -208,7 +237,7 @@ class AccuracyChecks(unittest.TestCase):
             output = root / "benchmarks/accuracy.csv"
             with output.open(newline="") as stream:
                 rows = list(csv.DictReader(stream))
-            self.assertEqual(len(rows), 4)
+            self.assertEqual(len(rows), 6)
             before = output.read_bytes()
             repeated = subprocess.run(
                 command, check=True, env=environment, capture_output=True, text=True
@@ -227,18 +256,63 @@ class AccuracyChecks(unittest.TestCase):
             self.assertEqual(before, output.read_bytes())
             stage.skip_existing_outputs = True
 
-            stage.accuracy.output_file = Path("accuracy.jsonl")
+            # Rename EVERY source header and reverse the physical column order.
+            # YAML declares the mapping; neither names nor indices are assumed.
+            with (root / "results/accuracy.csv").open(newline="") as stream:
+                source_rows = list(csv.DictReader(stream))
+            mapping: dict[str, str] = stage.accuracy.columns.model_dump()
+            renamed = {name: f"producer_{name}" for name in source_rows[0]}
+            with (root / "results/renamed.csv").open("w", newline="") as stream:
+                writer = csv.DictWriter(
+                    stream, fieldnames=list(reversed(renamed.values()))
+                )
+                writer.writeheader()
+                writer.writerows(
+                    {renamed[name]: value for name, value in row.items()}
+                    for row in source_rows
+                )
+            stage.accuracy.input_files = [Path("renamed.csv")]
+            stage.accuracy.output_file = Path("renamed_report.csv")
+            stage.accuracy.columns = AccuracyInputColumns(
+                **{role: renamed[column] for role, column in mapping.items()}
+            )
             config_path.write_text(
                 yaml.safe_dump(pipeline_config.model_dump(mode="json"))
             )
             subprocess.run(command, check=True, env=environment, capture_output=True)
-            results = [
-                AccuracyResult(**json.loads(line))
-                for line in (root / "benchmarks/accuracy.jsonl")
-                .read_text()
-                .splitlines()
-            ]
-            self.assertEqual(len(results), 4)
+            with (root / "benchmarks/renamed_report.csv").open(newline="") as stream:
+                self.assertEqual(list(csv.DictReader(stream)), rows)
+
+            stage.accuracy.columns.log_probability_sum = "missing_score"
+            stage.accuracy.output_file = Path("missing_report.csv")
+            config_path.write_text(
+                yaml.safe_dump(pipeline_config.model_dump(mode="json"))
+            )
+            missing = subprocess.run(
+                command, check=False, env=environment, capture_output=True, text=True
+            )
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn("Missing configured CSV columns", missing.stderr)
+            self.assertIn("missing_score", missing.stderr)
+            self.assertFalse((root / "benchmarks/missing_report.csv").exists())
+
+            stage.accuracy.output_file = Path("invalid_report.txt")
+            config_path.write_text(
+                yaml.safe_dump(pipeline_config.model_dump(mode="json"))
+            )
+            invalid_format = subprocess.run(
+                command, check=False, env=environment, capture_output=True, text=True
+            )
+            self.assertNotEqual(invalid_format.returncode, 0)
+            self.assertIn("output_file must end in .csv", invalid_format.stderr)
+
+    def test_header_validation_rejects_missing_or_duplicate_headers(self) -> None:
+        with self.assertRaisesRegex(ValueError, "header is required"):
+            ColumnUtils.validate_headers(None, ["score"])
+        with self.assertRaisesRegex(ValueError, "Duplicate CSV headers"):
+            ColumnUtils.validate_headers(["score", "score"], ["score"])
+        with self.assertRaisesRegex(ValueError, "Missing configured CSV columns"):
+            ColumnUtils.validate_headers(["other"], ["score"])
 
 
 if __name__ == "__main__":

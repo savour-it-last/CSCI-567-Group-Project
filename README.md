@@ -340,37 +340,75 @@ bash scripts/run.sh --config configs/acquisition.yaml --modules accuracy
 ```
 
 `benchmarks.input_path` and `benchmarks.output_path` resolve under the configured
-`top_level_path`. Input files are JSONL; output_file selects CSV or JSONL by its
-extension. The pipeline runner reads/writes files, while the benchmark only
-calculates. Existing outputs warn and skip when `skip_existing_outputs` is true;
+`top_level_path`. Experiment records and benchmark results use CSV only.
+The pipeline runner reads/writes files, while the benchmark only calculates. Existing outputs warn and skip when `skip_existing_outputs` is true;
 otherwise they raise. One TopLevelConfig is loaded from the single YAML for all selected stages.
 Only the requested stage runs. Benchmark-only execution
 imports no Torch, Transformers, Hugging Face Hub, or Datasets SDKs.
 
 ### Saved accuracy-call contract
 
-Each line is one scored choice call with these fields:
+Each CSV row is one scored choice call. Every input field has a logical role
+mapped to its source header by `benchmarks.accuracy.columns`; no source column
+name or position is assumed by the calculator. The current mapping includes:
 
-- `model`, `variant`, `dataset`, `split`, and `protocol_id` identify comparable runs.
-- `call_id` identifies a call within that run; `entry_id` links choices of a question.
-- `category` identifies the subject/group for macro accuracy; use an explicit
-  common category such as `all` for datasets without categories.
-- `choice_index`, `choice_count`, and `reference_choice` use zero-based indices.
-- `log_probability_sum` is the finite summed log probability of the continuation.
-- `scored_tokens` counts its continuation tokens, not the prompt tokens.
+```yaml
+columns:
+  model: model
+  variant: variant
+  dataset: dataset
+  split: split
+  protocol_id: protocol_id
+  call_id: call_id
+  entry_id: entry_id
+  category: category
+  choice_index: choice_index
+  choice_count: choice_count
+  reference_choice: reference_choice
+  log_probability_sum: choice_logprob
+  scored_tokens: continuation_token_count
+  choice_characters: choice_character_count
+```
 
-Actual experiments must emit this same schema; the committed
-`tests/fixtures/accuracy.jsonl` is synthetic input data, not a scientific result.
-Extra measurement fields can coexist with the benchmark's required fields.
+The left-hand names describe meanings used by typed Python records. The
+right-hand names are the actual CSV headers, configurable for the producer's
+output. The reader checks the header once, then Pydantic validates each mapped
+row. Renaming/reordering all source columns is covered by the CLI smoke test.
+
+- Model/variant/dataset/split/protocol identify comparable runs.
+- Call IDs identify calls within a run; entry IDs link choices of a question.
+- Category identifies the subject/group for macro accuracy; explicitly provide
+  a common category such as `all` for datasets without categories.
+- Choice indices and reference answers are zero-based; choice count detects
+  incomplete questions.
+- The score is the finite summed log probability of the continuation.
+- Token count covers the scored continuation, not the prompt.
+- Character count is Python `len()` of the processed choice text, excluding the
+  extra leading space added to the model request by the reference evaluator.
+
+Actual experiments will write CSV in this same configurable contract. The
+committed `tests/fixtures/accuracy.csv` is synthetic saved-output data, not a
+scientific result. Additional measurement columns can coexist with the required
+ones. Configuration remains YAML; native model checkpoints and downloaded source
+datasets retain their own formats.
 
 ### Configurable scoring choices
 
-`sum` selects the choice with the largest summed log probability. `per_token`
-divides that score by its own scored-token count before selection. `tie_break`
+Scoring settings live under `benchmarks.accuracy.params`. `sum` selects the
+largest summed log probability. `per_token` divides by the scored-token count;
+`per_character` divides by the processed choice's character count. `tie_break`
 selects the lowest index (`first`), highest index (`last`), or raises (`error`).
-`micro` gives questions equal weight. `macro` gives categories equal weight after
-computing accuracy within each category. `score_scale` controls reported units;
-100 gives percentages. Raw accuracy and retention remain fractions.
+`micro` weights questions equally; `macro` weights category accuracies equally.
+`score_scale` controls reported units: 100 gives percentages. Raw accuracy and
+retention remain fractions. All choices are explicit YAML values.
+
+Source distinction: OmniQuant's bundled `MultipleChoiceTask` reports raw `acc`
+and character-normalized `acc_norm`, using `len(choice_text)` rather than tokens:
+https://github.com/OpenGVLab/OmniQuant/blob/main/lm_eval/base.py#L593
+The example config reports `sum` and `per_character`; token normalization is an
+additional configurable option. SLMQuant does not identify its exact evaluator
+revision or which accuracy column it reports, so this is not proof of its exact
+pipeline. The mock tests deliberately distinguish character and token counts.
 
 When `baseline_variant` is set, retention is variant accuracy / baseline accuracy
 for the same model, dataset, split, protocol, and scoring rule. Baseline rows have
@@ -392,13 +430,14 @@ invoke the production accuracy stage:
 
 ```bash
 mkdir -p work/data/results
-cp tests/fixtures/accuracy.jsonl work/data/results/accuracy.jsonl
+cp tests/fixtures/accuracy.csv work/data/results/accuracy.csv
 bash scripts/run.sh --config configs/acquisition.yaml --modules accuracy
 # Output: work/data/benchmarks/accuracy.csv
 ```
 
-For these synthetic records, FP16 accuracy is 100% under both rules. The other
-variant scores 50% with summed log probabilities and 100% with token normalization.
+For these synthetic records, FP16 accuracy is 100% under all supported rules.
+The other variant scores 50% under the configured sum/character rules and 100%
+under optional token normalization.
 This deliberately exercises the scoring choice; it is not a model-quality claim.
 
 

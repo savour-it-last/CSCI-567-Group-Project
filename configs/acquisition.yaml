@@ -151,17 +151,35 @@ benchmarks:
   skip_existing_outputs: true
   accuracy:
     # List one run or several saved runs, including FP16 when comparing retention.
-    input_files: [accuracy.jsonl]
+    input_files: [accuracy.csv]
     output_file: accuracy.csv
-    # Paper: reports task accuracy; its exact continuation-scoring rule is unclear.
-    # Our explicit choice: report both raw log probability and token normalization.
-    scoring_rules: [sum, per_token]
-    # Our choice: ties select the lowest choice index; can be last or error instead.
-    tie_break: first
-    # Our choice: micro = questions equally weighted; macro = categories equally weighted.
-    # Use source subjects as category for MMLU macro aggregation when required.
-    aggregation: micro
-    # Paper tables express accuracy in percent. Fixed across runs being compared.
-    score_scale: 100
-    # Changes with the baseline run name. null calculates accuracy without comparisons.
-    baseline_variant: fp16
+    # Logical field -> actual source CSV header. These change with the producer.
+    # All fields read by this benchmark are declared here, including identifiers.
+    columns:
+      model: model
+      variant: variant
+      dataset: dataset
+      split: split
+      protocol_id: protocol_id
+      call_id: call_id
+      entry_id: entry_id
+      category: category
+      choice_index: choice_index
+      choice_count: choice_count
+      reference_choice: reference_choice
+      log_probability_sum: choice_logprob
+      scored_tokens: continuation_token_count
+      choice_characters: choice_character_count
+    params:
+      # Upstream OmniQuant MultipleChoiceTask uses sum for acc and character
+      # normalization for acc_norm. SLMQuant does not identify which it reports.
+      # Explicitly report both; per_token remains available as an extra option.
+      scoring_rules: [sum, per_character]
+      # Upstream np.argmax selects the first tied choice; last/error are available.
+      tie_break: first
+      # micro = equal question weights; macro = equal category/subject weights.
+      aggregation: micro
+      # Paper tables express accuracy in percent; keep fixed across compared runs.
+      score_scale: 100
+      # Changes with the baseline run name. null disables baseline comparison.
+      baseline_variant: fp16
