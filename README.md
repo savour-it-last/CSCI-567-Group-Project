@@ -63,14 +63,16 @@ observation. Observation will be mandatory when experiments are implemented.
 
 ### Model-loading dependencies and real smoke check
 
-Local validation loaded the pinned SmolLM-135M offline on CPU as FP16
+Local validation loaded pinned SmolLM-135M offline on CPU as FP16
 (134,515,008 parameters; tokenizer vocabulary 49,152), through both the real
-smoke check and production CLI. A tiny random Qwen2 fixture passed the same
-loader; the actual Qwen2.5-0.5B weights were not downloaded. These CPU/fixture
-checks were load-only. A later manually launched M5 smoke check verified FP16
-parameters on `mps:0` and generated 48 tokens. That one-off diagnostic is not an
-experiment implementation or paper benchmark. Test weights, caches, and its
-result CSV were removed.
+smoke check and production CLI. A tiny random Qwen2 architecture fixture also
+passed the initial load-only check.
+
+Later, manually launched M5 diagnostics loaded BOTH real SmolLM-135M and
+Qwen2.5-0.5B as FP16 on `mps:0` and generated 48 tokens each. The full Qwen
+checkpoint was pinned to `060db6499f32faf8b98477b0a26969ef7d8b9987`; its offline
+reuse and fresh MPS reload also passed. These one-off diagnostics are not formal
+experiments or paper benchmarks. Test weights, caches, and result CSVs were removed.
 
 Install `environment/requirements-model-loading.txt` in a separate Python 3.11
 environment. Torch 2.9.1, Transformers 4.44.2, and Accelerate 0.34.2 match the
@@ -117,14 +119,15 @@ The branch target is met: one YAML-driven loader for full Hugging Face
 checkpoints, shared by SmolLM and Qwen, with pipeline path resolution, lazy SDK
 imports, pinned optional dependencies, and local/node smoke entry points. All
 69 local tests, Ruff, and strict mypy pass. Real SmolLM-135M CPU/MPS FP16 loading
-is verified; only a tiny random Qwen2 architecture fixture was tested for Qwen.
+and real Qwen2.5-0.5B MPS FP16 loading are verified, including short MPS generation
+checks and the Qwen offline-reuse/fresh-reload check.
 
 Not yet verified:
 
 - Actual Docker image builds and execution of the CPU/CUDA container variants.
 - NVIDIA/CUDA loading or generation on the compute node, including host-driver
   and container GPU compatibility. M5/MPS success does not establish CUDA support.
-- Full Qwen2.5-0.5B weights and the larger SmolLM checkpoint.
+- The larger SmolLM checkpoint.
 - Real fine-tuned full exports, other weight formats, and other dtype/device
   combinations; relevant option forwarding is mock-tested only.
 
