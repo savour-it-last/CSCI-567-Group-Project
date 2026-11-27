@@ -274,3 +274,65 @@ benchmarks:
       require_complete_run: true
       # mean/median matter only with repeats; both are saved alongside min/max.
       time_aggregation: mean
+  slmq_perf:
+    # Accuracy writes this file to benchmarks/; this stage REOPENS it from disk.
+    # Relative to benchmarks.input_path (results/), as with every input_files list.
+    # Change this path to the previous stage's actual output; no auto-backtracking.
+    input_files: [../benchmarks/accuracy.csv]
+    output_file: slmq_perf.csv
+    columns:
+      # These match AccuracyResult CSV headers; every read field is mapped here.
+      model: model
+      variant: variant
+      dataset: dataset
+      split: split
+      protocol_id: protocol_id
+      scoring_rule: scoring_rule
+      accuracy_aggregation: aggregation
+      questions: questions
+      # Use fraction-valued accuracy, not scaled_accuracy or cached retention.
+      accuracy: accuracy
+    params:
+      # This changes if the full-precision run uses a different variant name.
+      baseline_variant: fp16
+      # This is the paper's five accuracy tasks; WikiText2 PPL is not accuracy.
+      # Dataset -> expected split. Keep this suite fixed across compared runs.
+      # Reduce it intentionally to benchmark a subset; the output reports its size.
+      datasets:
+        mmlu: test
+        arc_easy: test
+        arc_challenge: test
+        piqa: validation
+        hellaswag: validation
+      # false permits partial suites and marks complete_suite as false.
+      require_complete_suite: true
+      # OUR explicit Eq. 1 reading: sqrt(mean(ratio^2)), including inverse PPL
+      # when its optional source below is enabled.
+      # Its expectation/summation prose is ambiguous; arithmetic_mean is also
+      # supported and reported separately. Neither is claimed as verified code.
+      dataset_aggregation: root_mean_square
+      # They scale composite scores by 100. Keep fixed across compared runs.
+      score_scale: 100
+    # Optional second saved input: set null for an accuracy-only composite.
+    # INFERENCE from Table 1: including inverse WikiText2 PPL as a sixth equal
+    # term reproduces several displayed SLMQ_perf scores to rounding. The prose
+    # calls all inputs 'accuracy'; this is NOT verified author implementation.
+    perplexity:
+      # Explicit inferred direction: lower PPL is better. The direct ratio is
+      # available as variant_over_baseline to test the alternative interpretation.
+      ratio_direction: baseline_over_variant
+      input_files: [../benchmarks/perplexity.csv]
+      dataset: wikitext2
+      split: test
+      columns:
+        model: model
+        variant: variant
+        dataset: dataset
+        split: split
+        # Use one suite-level protocol ID across accuracy and PPL summaries.
+        protocol_id: protocol_id
+        windows: windows
+        scored_tokens: scored_tokens
+        log_base: log_base
+        aggregation: aggregation
+        perplexity: perplexity

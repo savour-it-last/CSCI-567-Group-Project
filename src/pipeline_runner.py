@@ -17,6 +17,11 @@ from src.benchmarks.quantization_cost import (
     QuantizationCostInput,
     QuantizationCostRecord,
 )
+from src.benchmarks.slmq_perf import (
+    PerformanceInput,
+    PerformancePerplexityRecord,
+    PerformanceRecord,
+)
 from src.experiments.multiple_choice import AccuracyInputValidator
 from src.experiments.text import TextInputValidator
 from src.models.config import TopLevelConfig
@@ -245,6 +250,40 @@ class BenchmarkPipelineRunner:
         )
         self._write_results(destination, rows)
 
+    def run_slmq_perf(self) -> None:
+        stage = self.config.benchmarks
+        if stage is None or stage.slmq_perf is None:
+            raise ValueError("SLMQ_perf requires benchmarks.slmq_perf")
+        config = stage.slmq_perf
+        destination = self._output_path(config.output_file)
+        if destination is None:
+            return
+        records = [
+            PerformanceRecord.model_validate(row)
+            for row in self._read_rows(config.input_files, config.columns.model_dump())
+        ]
+        perplexity_records = (
+            [
+                PerformancePerplexityRecord.model_validate(row)
+                for row in self._read_rows(
+                    config.perplexity.input_files,
+                    config.perplexity.columns.model_dump(),
+                )
+            ]
+            if config.perplexity is not None
+            else []
+        )
+        rows = list(
+            self.benchmark.run(
+                PerformanceInput(
+                    config=config,
+                    records=records,
+                    perplexity_records=perplexity_records,
+                )
+            )
+        )
+        self._write_results(destination, rows)
+
 
 class PipelineCLI:
     """Translate command-line selections into one pipeline invocation."""
@@ -263,6 +302,7 @@ class PipelineCLI:
                 "perplexity",
                 "inference",
                 "quantization_cost",
+                "slmq_perf",
             ],
             required=True,
         )
@@ -304,6 +344,13 @@ class PipelineCLI:
                 config, benchmark_menu["quantization_cost"]
             )
             benchmark_runner.run_quantization_cost()
+        if "slmq_perf" in arguments.modules:
+            from src.factories.benchmarks import benchmark_menu
+
+            benchmark_runner = BenchmarkPipelineRunner(
+                config, benchmark_menu["slmq_perf"]
+            )
+            benchmark_runner.run_slmq_perf()
 
 
 if __name__ == "__main__":

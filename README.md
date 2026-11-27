@@ -87,14 +87,13 @@ is the same.
 
 ### Run Records and Measurements
 
-**Required for every model run:** environment observation through the existing
-`BaseObserver` module is mandatory, regardless of experiment or model variant.
-There will be no configuration switch to disable it. Observer implementation and
-sampling settings may be configurable; capturing observations is a fixed pipeline
-requirement. Future execution modules must preserve this behavior and save the
-observations with the corresponding call/run identity. Benchmarks read those
-saved measurements; they do not start another observer or invent missing data.
-This branch implements calculators only, not the production observer or GPU runs.
+**Requirement for later experiment implementation:** every model run must
+capture environment observations, regardless of experiment or model variant.
+The observer is not implemented; only the interface and dummy skeleton exist.
+Implement it when building experiments, outside this benchmark-only work.
+Observation will be mandatory, with sampling settings configurable, and saved
+measurements linked to the corresponding call/run identity. Benchmarks only read
+saved measurements; they do not collect observations or invent missing data.
 
 Each yielded experiment result receives one unique `run_id`. All observer
 measurements collected during that run are attached to the same record:
@@ -339,8 +338,8 @@ Accuracy is the first implemented benchmark. The production `AccuracyBenchmark`
 implements the existing `BaseBenchmark` generator interface and is registered in
 `benchmark_menu`. It has no file I/O, model loading, or network operations. The
 same calculator handles mock records in local tests and saved scores from actual
-experiments. No separate dummy calculator exists. Perplexity, performance, and
-SLMQuant composite scores are not implemented in this change.
+experiments. No separate dummy calculator exists. Additional implemented
+calculators and remaining work are listed below.
 
 ```bash
 # Local fixture-based test, using the real calculator and CLI.
@@ -466,8 +465,10 @@ time:
   to be implemented.
 - [x] Quantization time and peak GPU memory reports from saved observations.
   Actual quantization and observation remain future execution work.
-- [ ] SLMQ_perf, SLMQ_infer, and SLMQ_quant aggregate scores, with explicit
-  configuration/documentation for any ambiguous formula interpretation.
+- [x] SLMQ_perf from saved accuracy and optional perplexity summaries, with explicit
+  formula and metric-selection interpretation.
+- [ ] SLMQ_infer aggregate score.
+- [ ] SLMQ_quant aggregate score.
 
 A completed calculator is not evidence that the corresponding model experiment
 has been run. Mock fixtures validate calculations only.
@@ -683,12 +684,80 @@ Model/variant/dataset/split/protocol groups stay separate, even when multiple
 files are read. Use a different protocol ID for different hardware, software,
 calibration/optimization settings, timing boundaries, or memory counters.
 
-The existing observer module will capture environment observations for every
-model run. Quantization observations must likewise cover the full operation;
-the future producer must define GPU synchronization and reset the selected peak
+When experiments are implemented later, implement environment observation and
+capture it for every model run. Quantization observations must likewise cover
+the full operation; the future producer must define GPU synchronization and reset the selected peak
 counter before measurement. Raw observer samples should remain available,
 linked to their call identity, beyond the summary fields this calculator reads.
 The paper does not identify the exact memory counter or every timing boundary;
 our eventual producer conventions must be explicit. This benchmark only consumes
 saved data, using pipeline-runner file I/O. Actual model execution and the
 SLMQ_quant composite are separate work.
+
+
+### SLMQ_perf from saved accuracy and perplexity summaries
+
+Run `bash scripts/smoke_slmq_perf.sh` locally. The production CLI stage reads the
+previous calculators' saved CSVs; it never passes results between calculators in
+memory, loads a model, or collects observations. In the same YAML,
+`benchmarks.slmq_perf` maps accuracy CSV columns and optionally declares a
+`perplexity` source with its own column mappings. Input paths, like other
+benchmark inputs, resolve relative to `benchmarks.input_path`. The supplied
+`../benchmarks/accuracy.csv` and `../benchmarks/perplexity.csv` point at the
+previous calculators' outputs under the configured top-level folder. Change
+these paths to your actual saved outputs; no missing stage is run automatically.
+
+```bash
+# Only compute the composite from existing saved summaries:
+bash scripts/run.sh --config configs/acquisition.yaml --modules slmq_perf
+# Or explicitly select its producers too; the handoff still happens through CSV:
+bash scripts/run.sh --config configs/acquisition.yaml --modules accuracy perplexity slmq_perf
+```
+
+All choices live in YAML: baseline variant, dataset-to-split mapping, complete
+suite requirement, dataset aggregation, score scale, and optional PPL input.
+The example lists five accuracy tasks plus WikiText2 PPL. Set `perplexity: null`
+for an accuracy-only composite, or intentionally reduce `params.datasets` for a
+task subset. No additional task is inferred from whatever happens to be present.
+Unexpected accuracy datasets/splits raise rather than being silently included.
+
+For each model/variant/protocol/scoring-rule/accuracy-aggregation group, pair each
+accuracy with the same model's baseline and form `variant_accuracy /
+baseline_accuracy`. Accuracy input values must be fractions from the `accuracy`
+column, not percentages or previously computed retention. If configured, PPL
+contributes `baseline_perplexity / variant_perplexity` under the example's explicit
+`perplexity.ratio_direction: baseline_over_variant`, because lower is better.
+`variant_over_baseline` is available to test the direct-ratio interpretation.
+Each selected task contributes one equal-weight ratio, regardless of its question
+count. `root_mean_square` computes `sqrt(mean(ratio**2))`; `arithmetic_mean`
+computes `mean(ratio)`. Both unscaled statistics are saved, along with the chosen
+score and its value multiplied by `score_scale` (100 in the example).
+
+**Paper interpretation callout:** [Equation 1 and Table 1](https://arxiv.org/html/2511.13023v1#S3.SS1)
+use ambiguous expectation/summation wording and describe the inputs as accuracy,
+while also displaying WikiText2 PPL. From the displayed SmolLM SmoothQuant W8A8
+values, RMS over the five accuracy ratios gives 99.48; including inverse PPL as a
+sixth term gives 99.32, matching that row. The same interpretation matches several
+other displayed rows to rounding, but does not reproduce every reported value
+exactly. This is an inference from the table, not verified author code. The
+example therefore explicitly enables PPL and RMS, and a regression test checks
+that arithmetic against the displayed row. It does not claim model reproduction.
+
+Accuracy pairs must match question counts and protocol/scoring settings; a zero
+baseline accuracy raises instead of being clipped. Summary files cannot prove
+that the exact question IDs match, so their producers must enforce the cohort
+contract. Optional PPL pairs must match window/token counts, log base, aggregation,
+and protocol. Use the same suite-level `protocol_id` across its accuracy and PPL
+outputs; it must describe the actual per-task evaluation settings. Different
+models and scoring settings remain separate. More than one PPL summary for the
+same model/variant/protocol raises; use a distinct protocol for a different PPL
+setup. No score is capped at 100 when a variant improves on its baseline.
+
+`require_complete_suite: false` permits missing accuracy tasks and reports actual
+and expected dataset counts with `complete_suite: false`; required baseline pairs
+must still exist. A configured PPL source still requires a matching PPL pair.
+With PPL enabled, the dataset count includes its one additional task. Results also
+save the baseline name, formula choice, whether PPL was included, and its log-base
+and aggregation settings. The small CSV fixtures are synthetic and separate from
+the displayed-paper-row arithmetic test. Environment observation remains future
+experiment implementation work; nothing in this calculator implements it.

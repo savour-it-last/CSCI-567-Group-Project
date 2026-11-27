@@ -1,0 +1,5 @@
+model,variant,dataset,split,protocol_id,scoring_rule,aggregation,questions,accuracy
+smollm135m,fp16,arc_easy,test,synthetic_accuracy_suite_v1,sum,micro,100,0.8
+smollm135m,fp16,piqa,validation,synthetic_accuracy_suite_v1,sum,micro,200,0.5
+smollm135m,smoothquant_w8a8,arc_easy,test,synthetic_accuracy_suite_v1,sum,micro,100,0.4
+smollm135m,smoothquant_w8a8,piqa,validation,synthetic_accuracy_suite_v1,sum,micro,200,0.5
