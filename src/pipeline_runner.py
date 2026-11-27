@@ -4,11 +4,11 @@ import argparse
 import csv
 import logging
 import os
-from collections.abc import Generator, Mapping
+from collections.abc import Generator, Iterable, Mapping
 from datetime import datetime
 from itertools import chain
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, cast, get_args
 
 import yaml
 
@@ -35,10 +35,17 @@ from src.experiments.multiple_choice import (
     AccuracyExecutionConfig,
     AccuracyInputValidator,
 )
+from src.experiments.perplexity import (
+    PerplexityCallResult,
+    PerplexityEntryBuilder,
+    PerplexityExperiment,
+    PerplexityWindowEntry,
+)
 from src.experiments.text import TextInputValidator
-from src.models.base import ModelBundle
+from src.model_runners.likelihood import LikelihoodModelRunner
+from src.models.base import ModelBundle, ResultT
 from src.models.benchmark import RunIdentity
-from src.models.config import TopLevelConfig
+from src.models.config import PipelineModule, TopLevelConfig
 from src.models.model_loader import HuggingFaceModelLoader
 from src.observers.environment import EnvironmentObserver, ObservationMetrics
 from src.utils import ColumnUtils, PathUtils, RowUtils, SignatureUtils
@@ -156,7 +163,7 @@ class ModelLoadingPipelineRunner:
         self.config = config
         self.loader = loader
 
-    def run(self) -> ModelBundle:
+    def paths(self) -> tuple[Path, Path]:
         settings = self.config.model_loading
         if settings is None:
             raise ValueError("Model loading requires the model_loading config section")
@@ -179,27 +186,22 @@ class ModelLoadingPipelineRunner:
                 raise NotADirectoryError(
                     f"Expected a Hugging Face checkpoint directory: {path}"
                 )
+        return checkpoint, tokenizer
+
+    def run(self) -> ModelBundle:
+        settings = self.config.model_loading
+        if settings is None:
+            raise ValueError("Model loading requires model_loading config")
+        checkpoint, tokenizer = self.paths()
         return self.loader.load(checkpoint, tokenizer, settings)
 
 
-class AccuracyPipelineRunner:
-    """Own dataset/result I/O and resume state; persist each successful call."""
-
-    def __init__(
-        self,
-        config: TopLevelConfig,
-        datasets: PipelineRunner,
-        model_runner: BaseModelRunner,
-        observer: BaseObserver,
-    ) -> None:
-        self.config = config
-        self.datasets = datasets
-        self.model_runner = model_runner
-        self.observer = observer
+class ExperimentCSV:
+    """Shared experiment CSV I/O; kept at the pipeline boundary."""
 
     @staticmethod
-    def _header(aliases: dict[str, str]) -> list[str]:
-        fields = [aliases.get(name, name) for name in AccuracyCallResult.model_fields]
+    def header(result_type: type[ResultT], aliases: dict[str, str]) -> list[str]:
+        fields = [aliases.get(name, name) for name in result_type.model_fields]
         for phase in ("start", "end"):
             fields.append(f"{phase}_timestamp")
             fields.extend(
@@ -213,10 +215,14 @@ class AccuracyPipelineRunner:
         return fields
 
     @staticmethod
-    def _saved(
-        path: Path, aliases: dict[str, str], header: list[str], signature: str
-    ) -> dict[str, AccuracyCallResult]:
-        saved: dict[str, AccuracyCallResult] = {}
+    def read(
+        path: Path,
+        result_type: type[ResultT],
+        aliases: dict[str, str],
+        header: list[str],
+        signature: str,
+    ) -> dict[str, ResultT]:
+        saved: dict[str, ResultT] = {}
         if not path.exists():
             return saved
         with path.open("rb") as raw:
@@ -237,17 +243,59 @@ class AccuracyPipelineRunner:
                     raise ValueError("Malformed or incomplete saved experiment CSV row")
                 mapped = {
                     name: row[aliases.get(name, name)]
-                    for name in AccuracyCallResult.model_fields
+                    for name in result_type.model_fields
                 }
-                result = AccuracyCallResult.model_validate(mapped)
-                if result.run_signature != signature:
+                result = result_type.model_validate(mapped)
+                if mapped["run_signature"] != signature:
                     raise ValueError(
                         "Saved run settings or dataset differ; use a new output file"
                     )
-                if result.call_id in saved:
-                    raise ValueError(f"Duplicate saved call ID: {result.call_id}")
-                saved[result.call_id] = result
+                call_id = str(mapped["call_id"])
+                if call_id in saved:
+                    raise ValueError(f"Duplicate saved call ID: {call_id}")
+                saved[call_id] = result
         return saved
+
+    @staticmethod
+    def row(
+        result: ResultT,
+        observations: dict[datetime, EnvironmentMetrics],
+        aliases: dict[str, str],
+    ) -> dict[str, object]:
+        row: dict[str, object] = {
+            aliases.get(name, name): value
+            for name, value in result.model_dump().items()
+        }
+        phases: set[str] = set()
+        for timestamp, observation in observations.items():
+            values = observation.model_dump()
+            phase = values.pop("phase", None)
+            if phase not in {"start", "end"} or phase in phases:
+                raise ValueError(
+                    "Expected unique start/end observations for every call"
+                )
+            phases.add(phase)
+            row[f"{phase}_timestamp"] = timestamp.isoformat()
+            row.update({f"{phase}_{name}": value for name, value in values.items()})
+        if phases != {"start", "end"}:
+            raise ValueError("Every call requires start and end observations")
+        return row
+
+
+class AccuracyPipelineRunner:
+    """Own dataset/result I/O and resume state; persist each successful call."""
+
+    def __init__(
+        self,
+        config: TopLevelConfig,
+        datasets: PipelineRunner,
+        model_runner: BaseModelRunner,
+        observer: BaseObserver,
+    ) -> None:
+        self.config = config
+        self.datasets = datasets
+        self.model_runner = model_runner
+        self.observer = observer
 
     def _pending(
         self,
@@ -311,31 +359,6 @@ class AccuracyPipelineRunner:
                     continue
                 yield entry
 
-    @staticmethod
-    def _row(
-        result: AccuracyCallResult,
-        observations: dict[datetime, EnvironmentMetrics],
-        aliases: dict[str, str],
-    ) -> dict[str, object]:
-        row: dict[str, object] = {
-            aliases.get(name, name): value
-            for name, value in result.model_dump().items()
-        }
-        phases: set[str] = set()
-        for timestamp, observation in observations.items():
-            values = observation.model_dump()
-            phase = values.pop("phase", None)
-            if phase not in {"start", "end"} or phase in phases:
-                raise ValueError(
-                    "Expected unique start/end observations for every call"
-                )
-            phases.add(phase)
-            row[f"{phase}_timestamp"] = timestamp.isoformat()
-            row.update({f"{phase}_{name}": value for name, value in values.items()})
-        if phases != {"start", "end"}:
-            raise ValueError("Every call requires start and end observations")
-        return row
-
     def run(self, bundle: ModelBundle | None = None) -> None:
         settings = self.config.experiments.accuracy.execution
         if settings is None or self.config.model_loading is None:
@@ -374,8 +397,8 @@ class AccuracyPipelineRunner:
             }
         )
         aliases: dict[str, str] = settings.output_columns.model_dump()
-        header = self._header(aliases)
-        saved = self._saved(path, aliases, header, signature)
+        header = ExperimentCSV.header(AccuracyCallResult, aliases)
+        saved = ExperimentCSV.read(path, AccuracyCallResult, aliases, header, signature)
         entries = self._pending(dataset, settings, saved, signature)
         first = next(entries, None)
         if first is None:
@@ -400,12 +423,154 @@ class AccuracyPipelineRunner:
             for observed in controller.run_entries(
                 chain([first], entries), experiment, bundle, self.model_runner
             ):
-                row = self._row(observed.result, observed.observations, aliases)
+                row = ExperimentCSV.row(observed.result, observed.observations, aliases)
                 writer.writerow(row)
                 stream.flush()
                 os.fsync(stream.fileno())
                 saved[observed.result.call_id] = observed.result
                 logging.info("Saved accuracy call: %s", observed.result.call_id)
+
+
+class PerplexityPipelineRunner:
+    """Read the shared text corpus and durably save one observed window per call."""
+
+    def __init__(
+        self,
+        config: TopLevelConfig,
+        datasets: PipelineRunner,
+        model_runner: BaseModelRunner,
+        observer: BaseObserver,
+    ) -> None:
+        self.config, self.datasets = config, datasets
+        self.model_runner, self.observer = model_runner, observer
+
+    def run(self, bundle: ModelBundle | None = None) -> None:
+        source = self.config.experiments.perplexity
+        settings = source.execution
+        loading = self.config.model_loading
+        if settings is None or loading is None:
+            raise ValueError(
+                "Perplexity execution and model_loading settings are required"
+            )
+        path = PathUtils.resolve(self.config.top_level_path, settings.output_file)
+        if path.suffix.lower() != ".csv":
+            raise ValueError("Perplexity experiment output must end in .csv")
+        if path.exists() and not settings.skip_completed_calls:
+            raise FileExistsError(path)
+        dataset = self.datasets.load_split(source.dataset, source.split)
+        fingerprint = getattr(dataset, "_fingerprint", None)
+        if not isinstance(fingerprint, str) or not fingerprint:
+            raise ValueError("Saved dataset fingerprint is required for safe resume")
+        signature = SignatureUtils.digest(
+            {
+                "model": self.config.models[self.config.run.model].model_dump(
+                    mode="json"
+                ),
+                "loading": loading.model_dump(mode="json"),
+                "dataset_fingerprint": fingerprint,
+                "source": source.model_dump(mode="json", exclude={"execution"}),
+                "execution": settings.model_dump(
+                    mode="json",
+                    exclude={
+                        "record_limit",
+                        "skip_completed_calls",
+                        "output_file",
+                        "output_columns",
+                    },
+                ),
+            }
+        )
+        aliases: dict[str, str] = settings.output_columns.model_dump()
+        header = ExperimentCSV.header(PerplexityCallResult, aliases)
+        saved = ExperimentCSV.read(
+            path, PerplexityCallResult, aliases, header, signature
+        )
+        loader = ModelLoadingPipelineRunner(self.config, HuggingFaceModelLoader())
+        if bundle is None:
+            _, tokenizer_path = loader.paths()
+            tokenizer = HuggingFaceModelLoader.load_tokenizer(tokenizer_path, loading)
+        else:
+            tokenizer = bundle.tokenizer
+        # Read and validate original shared inputs here; no intermediary corpus file.
+        texts: list[str] = []
+        for raw in dataset:
+            if not isinstance(raw, Mapping):
+                raise TypeError("Expected a text dataset row mapping")
+            text = RowUtils.read_column(raw, source.text_column)
+            if not isinstance(text, str):
+                raise ValueError("The configured text column must contain text")
+            texts.append(text)
+        tokens = PerplexityEntryBuilder.tokenize(texts, tokenizer, settings)
+        identity = RunIdentity(
+            model=self.config.run.model,
+            variant=settings.variant,
+            dataset=source.dataset,
+            split=source.split,
+            protocol_id=settings.protocol_id,
+        )
+        entries = self._pending(
+            PerplexityEntryBuilder.windows(tokens, identity, settings, signature),
+            saved,
+            settings.record_limit,
+        )
+        first = next(entries, None)
+        if first is None:
+            if not saved:
+                raise ValueError(
+                    "No scoreable perplexity windows; check corpus length and remainder policy"
+                )
+            logging.warning("No pending perplexity windows; model loading skipped")
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        mode = "a" if path.exists() else "x"
+        with path.open(mode, encoding="utf-8", newline="") as stream:
+            writer = csv.DictWriter(stream, fieldnames=header)
+            if mode == "x":
+                writer.writeheader()
+                stream.flush()
+                os.fsync(stream.fileno())
+            if bundle is None:
+                bundle = loader.run()
+            controller = EntryController(self.observer)
+            experiment = PerplexityExperiment(settings.scoring)
+            for observed in controller.run_entries(
+                chain([first], entries), experiment, bundle, self.model_runner
+            ):
+                writer.writerow(
+                    ExperimentCSV.row(observed.result, observed.observations, aliases)
+                )
+                stream.flush()
+                os.fsync(stream.fileno())
+                logging.info("Saved perplexity call: %s", observed.result.call_id)
+
+    @staticmethod
+    def _pending(
+        entries: Iterable[PerplexityWindowEntry],
+        saved: dict[str, PerplexityCallResult],
+        limit: int | None,
+    ) -> Generator[PerplexityWindowEntry, None, None]:
+        processed = 0
+        for entry in entries:
+            if entry.call_id in saved:
+                previous = saved[entry.call_id]
+                if (
+                    any(
+                        getattr(previous, name) != value
+                        for name, value in entry.model_dump(
+                            exclude={"token_ids"}
+                        ).items()
+                    )
+                    or previous.scored_tokens != len(entry.token_ids) - 1
+                ):
+                    raise ValueError(
+                        f"Saved call does not match source window: {entry.call_id}"
+                    )
+                logging.warning("Window already complete; skipping: %s", entry.entry_id)
+                continue
+            if limit is not None and processed >= limit:
+                return
+            processed += 1
+            yield entry
 
 
 class BenchmarkPipelineRunner:
@@ -603,40 +768,40 @@ class PipelineCLI:
         parser.add_argument(
             "--modules",
             nargs="+",
-            choices=[
-                "model",
-                "load",
-                "experiment_accuracy",
-                "datasets",
-                "verify",
-                "accuracy",
-                "perplexity",
-                "inference",
-                "quantization_cost",
-                "slmq_perf",
-                "slmq_infer",
-                "slmq_quant",
-            ],
-            required=True,
+            choices=list(get_args(PipelineModule)),
+            help="Override run.modules from YAML",
         )
         arguments = parser.parse_args()
         config = PipelineRunner.read_config(arguments.config)
+        modules: list[str] = list(
+            arguments.modules
+            if arguments.modules is not None
+            else config.run.modules or []
+        )
+        if not modules:
+            parser.error("Select stages in run.modules or pass --modules")
         if any(
-            module in arguments.modules
-            for module in ("model", "datasets", "verify", "experiment_accuracy")
+            module in modules
+            for module in (
+                "model",
+                "datasets",
+                "verify",
+                "experiment_accuracy",
+                "experiment_perplexity",
+            )
         ):
             from src.datasets.dataset_downloader import DatasetDownloader
             from src.models.model_downloader import ModelDownloader
 
             runner = PipelineRunner(config, ModelDownloader(), DatasetDownloader())
-            runner.run(arguments.modules)
+            runner.run(modules)
         bundle: ModelBundle | None = None
-        if "load" in arguments.modules:
+        if "load" in modules:
             bundle = ModelLoadingPipelineRunner(config, HuggingFaceModelLoader()).run()
             print(
                 f"Loaded {bundle.checkpoint_path} on {bundle.device} as {bundle.dtype}; no inference performed"
             )
-        if "experiment_accuracy" in arguments.modules:
+        if "experiment_accuracy" in modules:
             from src.factories.model_runners import model_runner_menu
 
             execution = config.experiments.accuracy.execution
@@ -650,49 +815,61 @@ class PipelineCLI:
             AccuracyPipelineRunner(
                 config, runner, model_runner_menu["likelihood"], observer
             ).run(bundle)
-        if "accuracy" in arguments.modules:
+        if "experiment_perplexity" in modules:
+            execution_ppl = config.experiments.perplexity.execution
+            if execution_ppl is None or config.model_loading is None:
+                raise ValueError(
+                    "Perplexity execution and model_loading settings are required"
+                )
+            observer = EnvironmentObserver(
+                config.model_loading.device, execution_ppl.observer
+            )
+            PerplexityPipelineRunner(
+                config, runner, LikelihoodModelRunner(), observer
+            ).run(bundle)
+        if "accuracy" in modules:
             from src.factories.benchmarks import benchmark_menu
 
             benchmark_runner = BenchmarkPipelineRunner(
                 config, benchmark_menu["accuracy"]
             )
             benchmark_runner.run_accuracy()
-        if "perplexity" in arguments.modules:
+        if "perplexity" in modules:
             from src.factories.benchmarks import benchmark_menu
 
             benchmark_runner = BenchmarkPipelineRunner(
                 config, benchmark_menu["perplexity"]
             )
             benchmark_runner.run_perplexity()
-        if "inference" in arguments.modules:
+        if "inference" in modules:
             from src.factories.benchmarks import benchmark_menu
 
             benchmark_runner = BenchmarkPipelineRunner(
                 config, benchmark_menu["inference"]
             )
             benchmark_runner.run_inference()
-        if "quantization_cost" in arguments.modules:
+        if "quantization_cost" in modules:
             from src.factories.benchmarks import benchmark_menu
 
             benchmark_runner = BenchmarkPipelineRunner(
                 config, benchmark_menu["quantization_cost"]
             )
             benchmark_runner.run_quantization_cost()
-        if "slmq_perf" in arguments.modules:
+        if "slmq_perf" in modules:
             from src.factories.benchmarks import benchmark_menu
 
             benchmark_runner = BenchmarkPipelineRunner(
                 config, benchmark_menu["slmq_perf"]
             )
             benchmark_runner.run_slmq_perf()
-        if "slmq_infer" in arguments.modules:
+        if "slmq_infer" in modules:
             from src.factories.benchmarks import benchmark_menu
 
             benchmark_runner = BenchmarkPipelineRunner(
                 config, benchmark_menu["slmq_infer"]
             )
             benchmark_runner.run_slmq_infer()
-        if "slmq_quant" in arguments.modules:
+        if "slmq_quant" in modules:
             from src.factories.benchmarks import benchmark_menu
 
             benchmark_runner = BenchmarkPipelineRunner(

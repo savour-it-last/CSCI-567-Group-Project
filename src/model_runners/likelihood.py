@@ -8,13 +8,22 @@ from base import BaseModelRunner, ModelOutput, TokenUsage
 from src.models.base import ModelBundle
 
 
-class LikelihoodSettings(BaseModel):
+class TokenScoringSettings(BaseModel):
     max_input_tokens: PositiveInt
     overflow: Literal["error", "left_truncate_context"]
-    tokenization: Literal["separate", "joint"]
-    add_special_tokens: bool
     log_probability_dtype: Literal["float32", "float64"]
     use_cache: bool
+
+
+class LikelihoodSettings(TokenScoringSettings):
+    tokenization: Literal["separate", "joint"]
+    add_special_tokens: bool
+
+
+class TokenLikelihoodInput(BaseModel):
+    context_tokens: list[NonNegativeInt]
+    continuation_tokens: list[NonNegativeInt]
+    settings: TokenScoringSettings
 
 
 class LikelihoodInput(BaseModel):
@@ -71,9 +80,29 @@ class LikelihoodModelRunner(BaseModelRunner):
     def score(
         self, bundle: ModelBundle, request: LikelihoodInput, usage: TokenUsage
     ) -> LikelihoodOutput:
+        context, continuation = self.encode(bundle, request)
+        result = self.score_tokens(
+            bundle,
+            TokenLikelihoodInput(
+                context_tokens=context,
+                continuation_tokens=continuation,
+                settings=request.settings,
+            ),
+            usage,
+        )
+        result.output = request.continuation
+        return result
+
+    def score_tokens(
+        self, bundle: ModelBundle, request: TokenLikelihoodInput, usage: TokenUsage
+    ) -> LikelihoodOutput:
         if bundle.model.training:
             raise ValueError("Likelihood scoring requires evaluation mode")
-        context, continuation = self.encode(bundle, request)
+        context, continuation = request.context_tokens, request.continuation_tokens
+        if not context or not continuation:
+            raise ValueError("Context and continuation must each contain tokens")
+        if len(continuation) > request.settings.max_input_tokens:
+            raise ValueError("Continuation exceeds max_input_tokens")
         joined = context + continuation
         limit = request.settings.max_input_tokens
         if len(joined) - 1 > limit and request.settings.overflow == "error":
@@ -104,7 +133,7 @@ class LikelihoodModelRunner(BaseModelRunner):
         usage.input_tokens += len(input_ids)
         # Scored targets are teacher-forced, not generated output tokens.
         return LikelihoodOutput(
-            output=request.continuation,
+            output="",
             token_usage=usage,
             log_probability_sum=score,
             scored_tokens=len(continuation),
@@ -117,10 +146,10 @@ class LikelihoodModelRunner(BaseModelRunner):
     def run(
         self, model: Any, input_data: Any, token_usage: TokenUsage
     ) -> LikelihoodOutput:
-        if not isinstance(model, ModelBundle) or not isinstance(
-            input_data, LikelihoodInput
-        ):
-            raise TypeError(
-                "LikelihoodModelRunner requires ModelBundle and LikelihoodInput"
-            )
-        return self.score(model, input_data, token_usage)
+        if not isinstance(model, ModelBundle):
+            raise TypeError("LikelihoodModelRunner requires ModelBundle")
+        if isinstance(input_data, TokenLikelihoodInput):
+            return self.score_tokens(model, input_data, token_usage)
+        if isinstance(input_data, LikelihoodInput):
+            return self.score(model, input_data, token_usage)
+        raise TypeError("Expected LikelihoodInput or TokenLikelihoodInput")

@@ -10,6 +10,7 @@ from pathlib import Path
 
 import yaml
 
+from scripts.model_fixture import TinyModelFixture
 from src.models.config import ModelConfig
 from src.pipeline_runner import PipelineRunner
 
@@ -52,45 +53,9 @@ class RealAccuracyExperimentCheck:
             os.environ["HF_HOME"] = str(root / "hf_cache")
             os.environ["HF_HUB_OFFLINE"] = "1"
             os.environ["HF_DATASETS_OFFLINE"] = "1"
-            torch = import_module("torch")
-            transformers = import_module("transformers")
-            tokenizers = import_module("tokenizers")
             datasets = import_module("datasets")
             checkpoint = root / "checkpoint"
-            vocabulary = {
-                "[UNK]": 0,
-                "[EOS]": 1,
-                "water": 2,
-                "stone": 3,
-                "Question": 4,
-                "Answer": 5,
-                ":": 6,
-                "?": 7,
-            }
-            tokenizer = tokenizers.Tokenizer(
-                tokenizers.models.WordLevel(vocabulary, unk_token="[UNK]")
-            )
-            tokenizer.pre_tokenizer = tokenizers.pre_tokenizers.Whitespace()
-            transformers.PreTrainedTokenizerFast(
-                tokenizer_object=tokenizer, unk_token="[UNK]", eos_token="[EOS]"
-            ).save_pretrained(checkpoint)
-            architecture = transformers.Qwen2Config(
-                vocab_size=len(vocabulary),
-                hidden_size=16,
-                intermediate_size=32,
-                num_hidden_layers=1,
-                num_attention_heads=2,
-                num_key_value_heads=2,
-                max_position_embeddings=32,
-                bos_token_id=1,
-                eos_token_id=1,
-                pad_token_id=1,
-            )
-            model = transformers.Qwen2ForCausalLM(architecture)
-            with torch.no_grad():
-                for parameter in model.parameters():
-                    parameter.zero_()
-            model.save_pretrained(checkpoint)
+            vocabulary_size = TinyModelFixture.create(checkpoint)
             rows = [
                 {
                     "id": "q1",
@@ -146,7 +111,7 @@ class RealAccuracyExperimentCheck:
             for row in first:
                 assert math.isclose(
                     float(row["choice_logprob"]),
-                    -math.log(len(vocabulary)),
+                    -math.log(vocabulary_size),
                     abs_tol=1e-5,
                 )
                 assert int(row["continuation_token_count"]) == 1

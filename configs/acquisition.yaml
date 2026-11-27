@@ -1,4 +1,4 @@
-# Single config for acquisition, checkpoint loading, accuracy calls, and benchmarks.
+# Single config for acquisition, checkpoint loading, accuracy/perplexity calls, and benchmarks.
 # Quantization and the remaining experiment settings arrive with those modules.
 
 # Local download check: keep all artifacts under the repo's ignored work/data.
@@ -14,6 +14,9 @@ paths:
 run:
   # Changes when switching models. Only this model is downloaded per invocation.
   model: smollm135m
+  # Run ONLY these stages when --modules is omitted. CLI --modules overrides this.
+  # Select [experiment_perplexity] to score saved text/model inputs independently.
+  modules: [experiment_accuracy]
 
 # Shared by SmolLM and Qwen HF checkpoints; model architecture comes from config.json.
 model_loading:
@@ -222,10 +225,43 @@ experiments:
 #           answer: label
 #           choice_labels: null
   perplexity:
-    # Paper: WikiText2 perplexity. This stage only verifies the text input.
+    # This is what they did: WikiText2 perplexity. Reuse this shared dataset.
     dataset: wikitext2
     split: test
     text_column: text
+    execution:
+      variant: fp16
+      protocol_id: wikitext2_disjoint_2048_v1
+      output_file: results/perplexity.csv
+      skip_completed_calls: true
+      # Pending TOKEN WINDOWS, not original WikiText lines. Omit/null for all.
+      record_limit: 1
+      # Upstream OmniQuant uses disjoint 2048-token windows and drops the tail.
+      # The paper does not pin its exact evaluator revision. Keep this explicit.
+      window_tokens: 2048
+      remainder: drop
+      # Upstream joins original text rows BEFORE tokenizing; preserve blank rows.
+      text_separator: "\n\n"
+      add_special_tokens: false
+      scoring:
+        # Each W-token window scores W-1 next-token targets; no truncation.
+        max_input_tokens: 2048
+        overflow: error
+        log_probability_dtype: float32
+        use_cache: false
+      observer:
+        synchronize_device: true
+        reset_cuda_peak_memory: true
+      output_columns: &perplexity_result_columns
+        model: model
+        variant: variant
+        dataset: dataset
+        split: split
+        protocol_id: protocol_id
+        call_id: call_id
+        entry_id: entry_id
+        negative_log_likelihood_sum: nll_sum
+        scored_tokens: target_token_count
   inference:
     # Reuse the SAME saved WikiText2 dataset; no second dataset copy.
     dataset: wikitext2
@@ -264,17 +300,7 @@ benchmarks:
     # Saved per-call loss records are OUR interface, not an author-specified schema.
     input_files: [perplexity.csv]
     output_file: perplexity.csv
-    columns:
-      # These mappings change if the experiment producer changes its CSV headers.
-      model: model
-      variant: variant
-      dataset: dataset
-      split: split
-      protocol_id: protocol_id
-      call_id: call_id
-      entry_id: entry_id
-      negative_log_likelihood_sum: nll_sum
-      scored_tokens: target_token_count
+    columns: *perplexity_result_columns
     params:
       # Natural-log loss is used by upstream PyTorch cross-entropy. Keep fixed
       # across compared runs. Set '2' ONLY if saved losses are measured in bits.

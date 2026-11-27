@@ -109,7 +109,7 @@ It inherits the pipeline CLI entry point. Mount the configured saved models and
 config, then pass `--config ... --modules load`. The real check is also available
 by overriding the entry point with `--entrypoint python` and passing
 `-m scripts.check_model_loading_real --config ...`. These images support plain
-checkpoint loading and the first accuracy experiment; they do not include the notebook's method repositories,
+checkpoint loading and accuracy/perplexity experiments; they do not include the notebook's method repositories,
 Hadamard build, or quantizer patches. The development image still runs the full
 mock/benchmark suite without installing Torch. Docker image builds and CUDA
 loading remain unverified on this Mac, where Docker/CUDA are unavailable.
@@ -224,6 +224,84 @@ accuracy evaluation remain unverified. Local validation uses mocked devices and 
 tiny CPU model; it does not establish paper or node performance. Perplexity,
 inference, and quantization experiments are not added in this commit.
 
+## Second experiment: WikiText2 perplexity
+
+`experiment_perplexity` reads the configured text column from the original saved
+WikiText2 split. It preserves blank rows, joins them with the configured separator,
+then tokenizes the complete corpus once on CPU. No copied dataset or corpus file
+is written. Token windows are model-specific because tokenizers differ.
+
+The experiment executes one disjoint window and returns a typed result. The
+controller generates observed results; the pipeline saves each row with flush
+and fsync. Each row contains summed natural-log NLL, actual target count, token
+range, corpus token count, input counts, run signature, and start/end observations.
+The existing data-only `perplexity` calculator reads this CSV independently.
+Keep its `log_base: e` setting for these natural-log producer outputs.
+
+Select only one stage directly in the single YAML with
+`run.modules: [experiment_perplexity]`, then run
+`python -m src.pipeline_runner --config configs/acquisition.yaml` without a
+`--modules` flag. The CLI flag, when supplied, overrides the YAML list. Stage
+selection never implicitly runs another experiment or the acquisition stages.
+
+All execution settings are under `experiments.perplexity.execution`. The default
+uses 2048-token disjoint windows, a double-newline separator, no added special
+tokens, no KV cache, float32 log probabilities, and drops the final short window.
+These window/join conventions follow upstream
+[OmniQuant evaluation](https://github.com/OpenGVLab/OmniQuant/blob/main/main.py)
+and [WikiText preprocessing](https://github.com/OpenGVLab/OmniQuant/blob/main/datautils.py).
+The paper does not identify the exact evaluator revision or all tokenization
+settings, so these remain explicit protocol choices. Tokenizer fast/slow behavior
+comes from `model_loading.use_fast_tokenizer`, shared with accuracy.
+
+A W-token window has W-1 predictable targets: its first token supplies context.
+We save the true summed NLL and W-1 target count. The unused final forward input
+is omitted; causal predictions and target coverage match scoring all W tokens
+then discarding the final logit. Upstream multiplies mean loss by W and divides
+by W again; for full equal-size windows the aggregate mean is the same. We do
+not adopt its partial-run denominator behavior: a limited run reports only its
+actually saved windows. `remainder: include` is an explicit extension for shorter
+final windows; a singleton tail has no target and is skipped.
+
+`record_limit: 1` means one pending token window per invocation. Omit it or set it
+to null for all pending windows. IDs such as `tokens:0:2048` identify calls.
+Restarting skips saved windows; a failed call without a saved row is retried.
+Settings/data fingerprint checks and strict CSV checks are shared with accuracy.
+Resume re-tokenizes the corpus with the saved tokenizer but loads no model weights
+when all windows are complete. The corpus is joined/tokenized in memory; this is
+intended for WikiText2, not an unbounded streaming corpus. No downloads occur
+unless the acquisition stages are explicitly selected.
+
+```bash
+# Fast local regression, including failed-call retry and production CSV handoff:
+bash scripts/smoke_perplexity_experiment.sh
+# Actual tiny Qwen2 forwards with oracle PPL=vocabulary size; temporary outputs:
+bash scripts/smoke_perplexity_experiment.sh --tiny
+# Production CLI, first call (downloads only where missing):
+python -m src.pipeline_runner --config configs/acquisition.yaml --modules model datasets experiment_perplexity
+# Next invocation runs ONLY the experiment, advancing to the next pending window:
+python -m src.pipeline_runner --config configs/acquisition.yaml --modules experiment_perplexity
+# Data-only calculation, independently:
+python -m src.pipeline_runner --config configs/acquisition.yaml --modules perplexity
+# Repeatable real two-window resume regression with already-saved inputs:
+bash scripts/smoke_perplexity_experiment.sh --real --config YOUR_CONFIG.yaml
+```
+
+The real regression uses temporary result/report files, checks unchanged prior
+CSV bytes, mandatory observations, distinct consecutive window IDs, and benchmark
+handoff. It needs at least two scoreable windows and `record_limit: 1`. Both tiny
+checks share one zero-weight fixture; existing pretrained accuracy resume tests
+remain available. The Docker model runtime includes both real checks and their
+shared fixture. No new runtime dependency beyond the previous model stack is added.
+
+Validation: 84 tests, Ruff lint/format, strict mypy, and shell checks pass.
+Local validation includes real tiny-model forward/oracle tests for both experiment
+paths and pretrained CPU FP16 tests on SmolLM-135M and Qwen2.5-0.5B with 128-token
+smoke windows, including fresh offline experiment-only continuation. These short
+windows are explicitly labeled test overrides, not the 2048-token research
+protocol. Full-corpus results, CUDA kernels/observations, and Docker execution
+remain unverified. No inference or quantization experiment is added here.
+
 ## Architecture
 
 The following diagram translates the Excalidraw architecture into Mermaid.
@@ -286,7 +364,7 @@ is the same.
 
 ### Run Records and Measurements
 
-Every actual accuracy model call captures mandatory start/end environment
+Every actual accuracy/perplexity model call captures mandatory start/end environment
 observations through `EnvironmentObserver`. The pipeline flattens these samples
 into the same CSV row as the typed score. CPU process RSS/time/threads and
 available device allocation counters are recorded. CUDA exposes allocated,
