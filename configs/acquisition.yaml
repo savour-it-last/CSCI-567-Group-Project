@@ -56,17 +56,18 @@ models:
     # Download the loader's weights/tokenizer files; exclude additional ONNX copies.
     # Changes if another model needs different checkpoint or tokenizer filenames.
     allow_patterns: ["*.json", "model*.safetensors", "*.txt", "tokenizer.model", "README.md"]
-#   qwen05b:
-#     source: Qwen/Qwen2.5-0.5B
-#     revision: main
-#     folder: qwen05b
-#     allow_patterns: ["*.json", "model*.safetensors", "*.txt", "tokenizer.model", "README.md"]
-#   # Our extension: a larger checkpoint from the original SmolLM family.
-#   smollm17b:
-#     source: HuggingFaceTB/SmolLM-1.7B
-#     revision: main
-#     folder: smollm17b
-#     allow_patterns: ["*.json", "model*.safetensors", "*.txt", "tokenizer.model", "README.md"]
+  qwen05b:
+    source: Qwen/Qwen2.5-0.5B
+    # Pinned checkpoint validated by the actual CPU/MPS loading checks.
+    revision: 060db6499f32faf8b98477b0a26969ef7d8b9987
+    folder: qwen05b
+    allow_patterns: ["*.json", "model*.safetensors", "*.txt", "tokenizer.model", "README.md"]
+  # Our scale extension. Defined here, but not downloaded unless selected.
+  smollm17b:
+    source: HuggingFaceTB/SmolLM-1.7B
+    revision: d7449ff7241c863f3e8accc475155f0f97afa011
+    folder: smollm17b
+    allow_patterns: ["*.json", "model*.safetensors", "*.txt", "tokenizer.model", "README.md"]
 
 # Our source choices: the paper names datasets, but does not pin these repositories
 # and revisions. Replace 'main' with actual commits before research runs.
@@ -86,13 +87,6 @@ datasets:
     folder: mmlu
     data_files: null
     trust_remote_code: false
-#   arc_easy:
-#     source: allenai/ai2_arc
-#     subset: ARC-Easy
-#     revision: main
-#     folder: arc_easy
-#     data_files: null
-#     trust_remote_code: false
   arc_challenge:
     source: allenai/ai2_arc
     subset: ARC-Challenge
@@ -244,43 +238,6 @@ experiments:
         log_probability_sum: choice_logprob
         scored_tokens: continuation_token_count
         choice_characters: choice_character_count
-#       mmlu:
-#         split: test
-#         columns:
-#           question: question
-#           choices: [choices]
-#           answer: answer
-#           choice_labels: null
-#       arc_easy:
-#         split: test
-#         columns:
-#           question: question
-#           # Nested columns: question choices and their A/B/C/... labels.
-#           choices: [choices.text]
-#           answer: answerKey
-#           choice_labels: choices.label
-#       arc_challenge:
-#         split: test
-#         columns:
-#           question: question
-#           choices: [choices.text]
-#           answer: answerKey
-#           choice_labels: choices.label
-#       piqa:
-#         split: validation
-#         columns:
-#           question: goal
-#           # Two separate source columns make up one list of choices.
-#           choices: [sol1, sol2]
-#           answer: label
-#           choice_labels: null
-#       hellaswag:
-#         split: validation
-#         columns:
-#           question: ctx
-#           choices: [endings]
-#           answer: label
-#           choice_labels: null
   perplexity:
     # This is what they did: WikiText2 perplexity. Reuse this shared dataset.
     dataset: wikitext2

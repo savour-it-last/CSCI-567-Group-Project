@@ -133,8 +133,8 @@ Not yet verified:
   combinations; relevant option forwarding is mock-tested only.
 
 Quantized method-checkpoint restoration, adapter loading, formal experiments,
-and mandatory environment observation are outside this branch's implemented
-scope. They must not be inferred from this loading milestone.
+and mandatory environment observation were outside the loading milestone's
+scope. The experiment milestones below add execution and observation separately.
 
 ## First experiment: multiple-choice accuracy
 
@@ -176,7 +176,7 @@ Character normalization excludes the added leading space. The
 [paper](https://arxiv.org/html/2511.13023v1) does not pin its evaluator revision or
 complete prompt/few-shot settings: our zero-shot protocol and 2048-token input cap
 are explicit choices, not a claim of exact reproduction. ARC-Challenge can reuse
-this question format; faithful adapters for other task formats are still pending.
+this question format; the task-specific adapters below cover the other formats.
 
 ```bash
 # SDK-free mocks, live persistence, interruption/resume, and static checks:
@@ -220,9 +220,9 @@ Fast mocked interruption/partial-choice checks always run in `smoke_all.sh`;
 pretrained checks are opt-in because they require weights and the model runtime.
 
 CUDA forwards, CUDA observation APIs, container execution, and full-corpus pretrained
-accuracy evaluation remain unverified. Local validation uses mocked devices and a real
-tiny CPU model; it does not establish paper or node performance. Perplexity,
-inference, and quantization experiments are not added in this commit.
+accuracy evaluation remain unverified. Local validation now includes tiny-model
+oracles and pretrained CPU checks across all five tasks; these do not establish
+paper or node performance. Other experiment milestones follow below.
 
 ### ARC-Challenge selection
 
@@ -418,6 +418,23 @@ and completed-run skip. These used one warmup per process and two measurements.
 Short CPU smoke timings validate integration; they are not GPU performance evidence. CUDA observation/timing, Docker execution,
 quantized-kernel profiler support, and the full paper 10/100 run remain unverified.
 
+## Model and stage selection
+
+The single YAML now defines three pinned full checkpoints: paper-size SmolLM-135M
+and Qwen2.5-0.5B, plus our larger SmolLM-1.7B extension. Only `run.model` is loaded
+or downloaded. The larger checkpoint is configured but has not been downloaded
+or executed locally. Keep a separate result/artifact destination per model and
+variant; mixed-run CSV appends are rejected. No bulk model loop is introduced.
+
+`run.modules` is the stage selection, with `--modules` as an optional override.
+For example, `[experiment_accuracy]`, `[experiment_perplexity]`, or
+`[experiment_inference]` runs just that experiment against saved inputs.
+`[accuracy, perplexity, inference]` calculates only saved-data summaries.
+`run.datasets` independently limits explicit acquisition/preflight stages.
+For accuracy, `experiments.accuracy.execution.dataset` selects one of the five
+configured tasks. No stage silently downloads inputs or executes another task.
+Add the `model` or `datasets` stage explicitly when those inputs are missing.
+
 ## Quantization-cost experiment interface (backend pending)
 
 `experiment_quantization_cost` has a typed dispatch/persistence interface and
@@ -580,11 +597,11 @@ controller wiring using synthetic results. The dummy experiment currently
 yields results without invoking the model runner; the runner can be exercised
 separately.
 
-Actual model inference, quantization, and system sampling still need
-implementation. Model downloading, shared dataset loading/saving, input preflight
-validation, and accuracy/perplexity/inference/quantization-cost calculations from
-saved CSVs are implemented.
-The other paper benchmark calculations remain on the checklist below.
+Model downloading/loading, shared dataset I/O, per-call accuracy/perplexity/
+inference execution, mandatory boundary observations, and all seven saved-data
+benchmark calculators are implemented. Quantization-cost dispatch/persistence
+has a tested interface, with actual method adapters and quantized-checkpoint
+restoration still pending. CUDA and Docker execution remain unverified locally.
 
 ### Model Links
 
@@ -641,11 +658,11 @@ downloader returns the dataset; the runner saves it once in the shared dataset
 folder. Later experiments load from that folder instead of copying the input.
 There is no backward dependency resolution or catch-and-continue behavior.
 
-The commented `configs/acquisition.yaml` includes the two model sizes named in
-SLMQuant's main tables plus a proposed SmolLM-1.7B extension. It defines all six
-shared datasets and their experiment-specific column mappings. The first module
-configures acquisition and input verification only; execution/quantization config
-will be added alongside those implementations.
+`configs/acquisition.yaml` defines three pinned model checkpoints and all six
+shared datasets with experiment-specific mappings. `run.model`, `run.datasets`,
+and `run.modules` independently select model, explicit acquisition inputs, and
+stages. Execution settings are included; algorithm-specific quantizer settings
+will arrive with their backend implementations.
 
 ### Column mappings
 
@@ -1071,7 +1088,7 @@ one warm-up and two measurements per variant; only the smoke test overrides the
 each: mean iteration throughput is 170.6667 tokens/s, pooled throughput is 128
 tokens/s, and measured peak memory is 3000 bytes. These are mock values.
 
-The future experiment producer must synchronize GPU work around timing and reset
+The inference experiment synchronizes GPU work around timing and resets
 the selected memory peak counter per call; this calculator cannot establish that
 from saved numbers. `protocol_id` must identify hardware/software, input identity,
 timing scope, memory-counter choice, storage-file scope, and profiler/counting
@@ -1297,7 +1314,7 @@ means, and raw/scaled scores. Source CSVs remain available for further analysis.
 The synthetic fixture has memory/size/inverse-MAC ratios of 2 and a TPS ratio of
 3: the proxy score is 200, while the measured-TPS reading gives about 238.05.
 These are mock inputs, not measured model results. SLMQ_quant is implemented
-below; model execution and observation are outside this branch's scope.
+below; actual execution and observation are described in the experiment sections.
 
 
 ### SLMQ_quant from saved quantization-cost summaries
@@ -1377,5 +1394,6 @@ The synthetic fixture uses times 10/20/40 seconds and peaks 400/200/100 bytes.
 References are 40 seconds and 400 bytes, yielding time/memory ratios (4,1), (2,2),
 and (1,4). These mock values test the calculation without hardware measurements.
 All seven benchmark calculators now have local smoke scripts. Their completion
-means saved data can be analyzed; actual experiments, quantization, environment
-observation, and the GPU execution environment remain later work.
+means saved data can be analyzed. Accuracy, perplexity, inference, and boundary
+observation are now implemented separately. Real quantizer adapters, their method
+environments, and NVIDIA/container validation remain future work.
