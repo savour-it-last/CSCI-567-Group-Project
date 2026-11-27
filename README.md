@@ -203,8 +203,24 @@ entry point with `python -m scripts.check_accuracy_experiment_real --config ...`
 already exists retains the existing warn-and-skip behavior; choose a new report
 path when recalculating after more calls, or explicitly remove the old report.
 
-CUDA forwards, CUDA observation APIs, container execution, and full pretrained
-accuracy runs remain unverified. Local validation uses mocked devices and a real
+Pretrained CPU FP16 checks also passed for SmolLM-135M and Qwen2.5-0.5B:
+first invocation scored one ARC-Easy question, then a fresh offline process ran
+only `experiment_accuracy` and added only question two. Earlier CSV bytes remained
+unchanged, and benchmark-only processing accepted both questions. Keep this
+repeatable regression available with saved-input YAMLs:
+
+```bash
+python -m scripts.check_accuracy_experiment_real --config YOUR_CONFIG.yaml --resume-check
+```
+
+This invokes the production CLI, uses temporary result/report CSVs, and retains
+shared model/dataset inputs. It expects at least two questions and `record_limit: 1`.
+It can download configured missing inputs explicitly through the acquisition stages.
+Fast mocked interruption/partial-choice checks always run in `smoke_all.sh`;
+pretrained checks are opt-in because they require weights and the model runtime.
+
+CUDA forwards, CUDA observation APIs, container execution, and full-corpus pretrained
+accuracy evaluation remain unverified. Local validation uses mocked devices and a real
 tiny CPU model; it does not establish paper or node performance. Perplexity,
 inference, and quantization experiments are not added in this commit.
 

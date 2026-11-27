@@ -159,12 +159,14 @@ class RealAccuracyExperimentCheck:
             print(
                 "One question -> two real forward calls -> two observed CSV rows; uniform-logit oracle passed"
             )
-            # Remove the limit: resume all remaining questions without changing scores.
-            job.record_limit = None
+            # Same limit: skip the completed question and process only question two.
+            before = output.read_bytes()
+            job.record_limit = 1
             path.write_text(yaml.safe_dump(config.model_dump(mode="json")))
             self.invoke(path, ["experiment_accuracy"], environment)
             complete = self.read(output)
             assert len(complete) == 4 and complete[:2] == first
+            assert output.read_bytes().startswith(before)
             checkpoint.rename(root / "checkpoint_hidden")
             before = output.read_bytes()
             skipped = self.invoke(path, ["experiment_accuracy"], environment)
@@ -184,12 +186,73 @@ class RealAccuracyExperimentCheck:
             "Temporary random weights, source fixtures, results, and observations removed; not a paper result"
         )
 
+    def resume_check(self, config_path: Path) -> None:
+        """Exercise the production CLI twice, using the real saved model and data."""
+        config = PipelineRunner.read_config(config_path)
+        job = config.experiments.accuracy.execution
+        if job is None or job.record_limit != 1:
+            raise ValueError("Resume check requires record_limit: 1")
+        benchmark = config.benchmarks
+        if benchmark is None or benchmark.accuracy is None:
+            raise ValueError("Resume check requires the accuracy benchmark config")
+        # Keep the caller's model/dataset folders and existing results untouched.
+        with tempfile.TemporaryDirectory(prefix="accuracy-pretrained-resume-") as temp:
+            root = Path(temp)
+            output = root / "calls.csv"
+            job.output_file = output
+            benchmark.input_path = root
+            benchmark.output_path = root
+            benchmark.accuracy.input_files = [Path("calls.csv")]
+            benchmark.accuracy.output_file = Path("first_report.csv")
+            path = root / "config.yaml"
+            path.write_text(yaml.safe_dump(config.model_dump(mode="json")))
+            self.invoke(
+                path,
+                ["model", "datasets", "experiment_accuracy", "accuracy"],
+                os.environ.copy(),
+            )
+            first = self.read(output)
+            columns = job.output_columns
+            first_id = first[0][columns.entry_id]
+            assert len(first) == int(first[0][columns.choice_count])
+            assert {row[columns.entry_id] for row in first} == {first_id}
+            before = output.read_bytes()
+            offline = {**os.environ, "HF_HUB_OFFLINE": "1", "HF_DATASETS_OFFLINE": "1"}
+            continued = self.invoke(path, ["experiment_accuracy"], offline)
+            complete = self.read(output)
+            added = complete[len(first) :]
+            assert output.read_bytes().startswith(before)
+            assert added and len(added) == int(added[0][columns.choice_count])
+            assert len({row[columns.entry_id] for row in added}) == 1
+            assert added[0][columns.entry_id] != first_id
+            assert "Question already complete; skipping" in continued.stderr
+            assert len({row[columns.call_id] for row in complete}) == len(complete)
+            for row in complete:
+                assert math.isfinite(float(row[columns.log_probability_sum]))
+                assert int(row[columns.scored_tokens]) > 0
+                assert row["start_timestamp"] and row["end_timestamp"]
+                assert int(row["end_process_rss_bytes"]) > 0
+            benchmark.accuracy.output_file = Path("second_report.csv")
+            path.write_text(yaml.safe_dump(config.model_dump(mode="json")))
+            self.invoke(path, ["accuracy"], offline)
+            summaries = self.read(root / "second_report.csv")
+            assert summaries and all(row["questions"] == "2" for row in summaries)
+            print(
+                f"{config.run.model}: production pipeline, offline experiment-only resume, unchanged prior rows, observations, and two-question benchmark passed"
+            )
+
     def run(self) -> None:
         parser = argparse.ArgumentParser()
         mode = parser.add_mutually_exclusive_group(required=True)
         mode.add_argument("--tiny", action="store_true")
         mode.add_argument("--config", type=Path)
+        parser.add_argument("--resume-check", action="store_true")
         arguments = parser.parse_args()
+        if arguments.resume_check:
+            if arguments.config is None:
+                parser.error("--resume-check requires --config")
+            self.resume_check(arguments.config)
+            return
         if arguments.tiny:
             self.tiny()
             return
