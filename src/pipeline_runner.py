@@ -203,19 +203,17 @@ class ModelLoadingPipelineRunner:
             else set(),
         )
         if config.model_loading.quantized_path is not None:
-            from src.pipelines.quantization import SmoothQuantPipelineRunner
-            from src.quantizers.smoothquant import SmoothQuantSource
+            from src.factories.quantization_pipelines import QuantizationPipelineFactory
 
             if config.quantization is None:
                 raise ValueError("Quantized loading requires quantization settings")
             values["quantization"] = config.quantization.model_dump(mode="json")
-            values["calibration"] = SmoothQuantPipelineRunner(
+            values["calibration"] = QuantizationPipelineFactory.create(
                 config
             ).calibration.model_dump(mode="json")
-            values["quantizer_source"] = {
-                "revision": SmoothQuantSource.REVISION,
-                "patch": SmoothQuantSource.PATCH,
-            }
+            values["quantizer_source"] = QuantizationPipelineFactory.create(
+                config
+            ).source_identity()
         return values
 
     def paths(self) -> tuple[Path, Path]:
@@ -223,9 +221,9 @@ class ModelLoadingPipelineRunner:
             self.config.model_loading is not None
             and self.config.model_loading.quantized_path is not None
         ):
-            from src.pipelines.quantization import SmoothQuantPipelineRunner
+            from src.factories.quantization_pipelines import QuantizationPipelineFactory
 
-            path = SmoothQuantPipelineRunner(self.config).ensure()
+            path = QuantizationPipelineFactory.create(self.config).ensure()
             return path, path
         return self.full_paths()
 
@@ -259,9 +257,9 @@ class ModelLoadingPipelineRunner:
             self.config.model_loading is not None
             and self.config.model_loading.quantized_path is not None
         ):
-            from src.pipelines.quantization import SmoothQuantPipelineRunner
+            from src.factories.quantization_pipelines import QuantizationPipelineFactory
 
-            return SmoothQuantPipelineRunner(self.config).run()
+            return QuantizationPipelineFactory.create(self.config).run()
         return self.load_full()
 
     def load_full(self) -> ModelBundle:
@@ -1298,9 +1296,9 @@ class PipelineCLI:
                 cost_config, runner, QuantizationModelRunner(backend), observer
             ).run()
         if "quantize" in modules:
-            from src.pipelines.quantization import SmoothQuantPipelineRunner
+            from src.factories.quantization_pipelines import QuantizationPipelineFactory
 
-            SmoothQuantPipelineRunner(config).ensure()
+            QuantizationPipelineFactory.create(config).ensure()
         if "load" in modules:
             bundle = ModelLoadingPipelineRunner(config, HuggingFaceModelLoader()).run()
             outcome = (

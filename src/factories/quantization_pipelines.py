@@ -1,0 +1,24 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from src.models.config import TopLevelConfig
+    from src.pipelines.cpu_quantization import CPUQuantizationPipelineRunner
+    from src.pipelines.quantization import SmoothQuantPipelineRunner
+
+
+class QuantizationPipelineFactory:
+    @staticmethod
+    def create(
+        config: TopLevelConfig,
+    ) -> SmoothQuantPipelineRunner | CPUQuantizationPipelineRunner:
+        if config.quantization is None:
+            raise ValueError("Quantization settings are required")
+        if config.quantization.method == "smoothquant":
+            from src.pipelines.quantization import SmoothQuantPipelineRunner
+
+            return SmoothQuantPipelineRunner(config)
+        from src.pipelines.cpu_quantization import CPUQuantizationPipelineRunner
+
+        return CPUQuantizationPipelineRunner(config)

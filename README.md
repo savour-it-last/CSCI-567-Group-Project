@@ -1741,3 +1741,27 @@ check `nvidia-smi`, a real CUDA matrix multiply and the allocator peak. Then run
 same full pipeline command and inspect the CUDA/NVML environment and sample fields.
 The NVIDIA preflight, shared image build and real GPU pipeline still need node
 validation; the Mac CPU result does not validate those paths.
+
+### Production SpinQuant CPU implementation
+
+The factory now selects `implementation: cpu` for `method: spinquant`. Prepare the
+pinned source once with `python -m scripts.prepare_quantizer_source --config
+configs/spinquant_cpu_smoke.yaml`, then run the standard production CLI with that
+same config. It downloads inputs, learns rotations, saves native checkpoints,
+restores them for accuracy/perplexity/inference, and calculates saved-data benchmarks.
+`scripts/reproduce_spinquant.py` now calls these production objects directly.
+
+This separate CPU implementation preserves upstream Hadamard, SGDG, rotation and
+asymmetric W4/W8-A8 RTN operations, replacing the CUDA Hadamard kernel with its
+Torch butterfly reference. The CPU learning loop uses the configured constant
+learning rate with no scheduler, gradient clipping or AMP; this is an explicit
+adaptation, not a claim to reproduce unspecified paper training hyperparameters.
+KV remains at the configured FP16 precision. Native state includes learned rotations
+and losses. Algorithms return typed results; only pipeline/setup classes access files.
+
+Real pinned SmolLM-135M CPU FP16 passed the full fresh-download production flow:
+two independent quantizations, three ARC-Easy questions, three perplexity windows,
+three measured forwards and all four base benchmark summaries. All 31 rotations
+changed during both optimization runs. CUDA and MPS implementations, Docker
+execution, Qwen adaptation, full calibration and GPU memory scores remain pending.
+The branch remains open until OmniQuant also passes production and combined runs.

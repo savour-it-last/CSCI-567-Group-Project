@@ -1,0 +1,175 @@
+--- a/utils/utils.py
++++ b/utils/utils.py
+@@ -15,7 +15,7 @@
+
+ import numpy as np
+ import torch
+-from fast_hadamard_transform import hadamard_transform
++
+ from torch.distributed.fsdp import (
+     FullStateDictConfig,
+ )
+@@ -40,12 +40,26 @@
+     """The unnormalized Hadamard transform (i.e. without dividing by sqrt(2))"""
+
+     @staticmethod
++    def reference(value):
++        size = value.shape[-1]
++        if size < 1 or size & (size-1):
++            raise ValueError("Hadamard input must have a power-of-two final dimension")
++        result = value
++        width = 1
++        while width < size:
++            blocks = result.reshape(*value.shape[:-1], -1, 2, width)
++            left, right = blocks.unbind(-2)
++            result = torch.stack((left + right, left - right), dim=-2).reshape(value.shape)
++            width *= 2
++        return result
++
++    @staticmethod
+     def forward(ctx, u):
+-        return hadamard_transform(u)
++        return HadamardTransform.reference(u)
+
+     @staticmethod
+     def backward(ctx, grad):
+-        return hadamard_transform(grad)
++        return HadamardTransform.reference(grad)
+
+
+ def llama_down_proj_groupsize(model, groupsize):
+--- a/utils/hadamard_utils.py
++++ b/utils/hadamard_utils.py
+@@ -152,7 +152,7 @@
+     dtype = W_.dtype
+     dev = W_.device
+     init_shape = W_.shape
+-    W_ = W_.float().cuda()
++    W_ = W_.float().cpu()
+
+     if had_dim == -1:
+         if output:
+@@ -162,7 +162,7 @@
+             had_K, K = get_hadK(in_features)
+             W_ = matmul_hadU_cuda(W_, had_K, K)
+     else:
+-        hadK = hadamard_matrix(had_dim, "cuda").to(torch.float64)
++        hadK = hadamard_matrix(had_dim, "cpu").to(torch.float64)
+         if R2 is not None:
+             hadK = R2.to(torch.float64)
+         if output:
+--- a/eval_utils/rotation_utils.py
++++ b/eval_utils/rotation_utils.py
+@@ -43,7 +43,7 @@
+     return q
+
+
+-def get_orthogonal_matrix(size, mode, device="cuda"):
++def get_orthogonal_matrix(size, mode, device="cpu"):
+     if mode == "random":
+         return random_orthogonal_matrix(size, device)
+     elif mode == "hadamard":
+@@ -56,7 +56,7 @@
+     # Rotate the embeddings.
+     for W in [model.model.embed_tokens]:
+         dtype = W.weight.data.dtype
+-        W_ = W.weight.data.to(device="cuda", dtype=torch.float64)
++        W_ = W.weight.data.to(device="cpu", dtype=torch.float64)
+         W.weight.data = torch.matmul(W_, R1).to(device="cpu", dtype=dtype)
+
+
+@@ -64,7 +64,7 @@
+     # Rotate the WQ, WK and WV matrices of the self-attention layer.
+     for W in [layer.self_attn.q_proj, layer.self_attn.k_proj, layer.self_attn.v_proj]:
+         dtype = W.weight.dtype
+-        W_ = W.weight.to(device="cuda", dtype=torch.float64)
++        W_ = W.weight.to(device="cpu", dtype=torch.float64)
+         W.weight.data = torch.matmul(W_, R1).to(device="cpu", dtype=dtype)
+
+
+@@ -73,10 +73,10 @@
+     W = layer.self_attn.o_proj
+
+     dtype = W.weight.data.dtype
+-    W_ = W.weight.data.to(device="cuda", dtype=torch.float64)
++    W_ = W.weight.data.to(device="cpu", dtype=torch.float64)
+     W.weight.data = torch.matmul(R1.T, W_).to(device="cpu", dtype=dtype)
+     if W.bias is not None:
+-        b = W.bias.data.to(device="cuda", dtype=torch.float64)
++        b = W.bias.data.to(device="cpu", dtype=torch.float64)
+         W.bias.data = torch.matmul(R1.T, b).to(device="cpu", dtype=dtype)
+
+
+@@ -85,7 +85,7 @@
+     mlp_inputs = [layer.mlp.up_proj, layer.mlp.gate_proj]
+     for W in mlp_inputs:
+         dtype = W.weight.dtype
+-        W_ = W.weight.data.to(device="cuda", dtype=torch.float64)
++        W_ = W.weight.data.to(device="cpu", dtype=torch.float64)
+         W.weight.data = torch.matmul(W_, R1).to(device="cpu", dtype=dtype)
+
+
+@@ -93,13 +93,13 @@
+     # Rotate the MLP output weights and bias.
+     W = layer.mlp.down_proj
+     dtype = W.weight.data.dtype
+-    W_ = W.weight.data.to(device="cuda", dtype=torch.float64)
++    W_ = W.weight.data.to(device="cpu", dtype=torch.float64)
+     W.weight.data = torch.matmul(R1.T, W_).to(device="cpu", dtype=dtype)
+     apply_exact_had_to_linear(
+         W, had_dim=-1, output=False
+     )  # apply exact (inverse) hadamard on the weights of mlp output
+     if W.bias is not None:
+-        b = W.bias.data.to(device="cuda", dtype=torch.float64)
++        b = W.bias.data.to(device="cpu", dtype=torch.float64)
+         W.bias.data = torch.matmul(R1.T, b).to(device="cpu", dtype=dtype)
+
+
+@@ -107,7 +107,7 @@
+     # Rotate the head.
+     W = model.lm_head
+     dtype = W.weight.data.dtype
+-    W_ = W.weight.data.to(device="cuda", dtype=torch.float64)
++    W_ = W.weight.data.to(device="cpu", dtype=torch.float64)
+     W.weight.data = torch.matmul(W_, R1).to(device="cpu", dtype=dtype)
+
+
+@@ -124,7 +124,7 @@
+     R1 = get_orthogonal_matrix(model.config.hidden_size, args.rotate_mode)
+     if args.optimized_rotation_path is not None:
+         R_cpk = args.optimized_rotation_path
+-        R1 = torch.load(R_cpk)["R1"].cuda().to(torch.float64)
++        R1 = args.optimized_rotations["R1"].cpu().to(torch.float64)
+     config = model.config
+     num_heads = config.num_attention_heads
+     model_dim = config.hidden_size
+@@ -137,7 +137,7 @@
+     for idx, layer in enumerate(tqdm.tqdm(layers, unit="layer", desc="Rotating")):
+         if args.optimized_rotation_path is not None:
+             key = f"model.layers.{idx}.self_attn.R2"
+-            R2 = torch.load(R_cpk)[key].cuda().to(torch.float64)
++            R2 = args.optimized_rotations[key].cpu().to(torch.float64)
+         else:
+             R2 = get_orthogonal_matrix(head_dim, args.rotate_mode)
+         rotate_attention_inputs(layers[idx], R1)
+--- a/eval_utils/main.py
++++ b/eval_utils/main.py
+@@ -66,15 +66,15 @@
+                 # quantize lm_head and embedding with 8bit per-channel quantization with rtn for executorch
+                 quantizers = gptq_utils.rtn_fwrd(
+                     model,
+-                    "cuda",
++                    "cpu",
+                     args,
+                     custom_layers=[model.model.embed_tokens, model.lm_head],
+                 )
+             # quantize other layers with gptq
+-            quantizers = gptq_utils.gptq_fwrd(model, trainloader, "cuda", args)
++            quantizers = gptq_utils.gptq_fwrd(model, trainloader, "cpu", args)
+             save_dict["w_quantizers"] = quantizers
+         else:  # RTN Weight Quantization
+-            quantizers = gptq_utils.rtn_fwrd(model, "cuda", args)
++            quantizers = gptq_utils.rtn_fwrd(model, "cpu", args)
+             save_dict["w_quantizers"] = quantizers
+
+         if args.save_qmodel_path:

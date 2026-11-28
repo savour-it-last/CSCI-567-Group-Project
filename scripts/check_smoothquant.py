@@ -14,6 +14,7 @@ from src.models.quantization import QuantizationRequest
 from src.pipeline_runner import ModelLoadingPipelineRunner, PipelineRunner
 from src.pipelines.quantization import SmoothQuantArtifact, SmoothQuantPipelineRunner
 from src.quantizers.smoothquant import (
+    SmoothQuantConfig,
     SmoothQuantizer,
     SmoothQuantResult,
     SmoothQuantSource,
@@ -37,7 +38,7 @@ class SmoothQuantChecks(unittest.TestCase):
             Path(__file__).resolve().parents[1] / "configs/acquisition.yaml"
         )
         self.config.top_level_path = self.root
-        assert self.config.quantization is not None
+        assert isinstance(self.config.quantization, SmoothQuantConfig)
         self.settings = self.config.quantization.settings
 
     def test_widths_and_numeric_settings_are_validated(self) -> None:

@@ -7,8 +7,8 @@ from src.models.config import TopLevelConfig
 class MeasuredQuantizerFactory:
     @staticmethod
     def create(name: str, config: TopLevelConfig) -> BaseMeasuredQuantizer:
-        if name == "smoothquant":
-            from src.pipelines.quantization import SmoothQuantPipelineRunner
+        if config.quantization is not None and name == config.quantization.method:
+            from src.factories.quantization_pipelines import QuantizationPipelineFactory
 
-            return SmoothQuantPipelineRunner(config)
+            return QuantizationPipelineFactory.create(config)
         raise NotImplementedError(f"Measured quantizer {name!r} is not implemented")

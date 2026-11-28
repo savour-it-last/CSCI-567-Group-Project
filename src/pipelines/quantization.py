@@ -17,6 +17,7 @@ from src.models.base import BaseMeasuredQuantizer, LoadedModel, ModelBundle
 from src.models.model_loader import HuggingFaceModelLoader
 from src.models.quantization import QuantizationMeasurement, QuantizationRequest
 from src.quantizers.smoothquant import (
+    SmoothQuantConfig,
     SmoothQuantizer,
     SmoothQuantResult,
     SmoothQuantSettings,
@@ -56,7 +57,10 @@ class SmoothQuantPipelineRunner(BaseMeasuredQuantizer):
     STATE = "model.pt"
 
     def __init__(self, config: TopLevelConfig) -> None:
-        if config.quantization is None or config.model_loading is None:
+        if (
+            not isinstance(config.quantization, SmoothQuantConfig)
+            or config.model_loading is None
+        ):
             raise ValueError(
                 "SmoothQuant requires quantization and model_loading settings"
             )
@@ -64,6 +68,12 @@ class SmoothQuantPipelineRunner(BaseMeasuredQuantizer):
         self.recipe = config.quantization
         self.loading = config.model_loading
         self.calibration = self.calibration_settings()
+
+    def source_identity(self) -> dict[str, str]:
+        return {
+            "revision": SmoothQuantSource.REVISION,
+            "patch": SmoothQuantSource.PATCH,
+        }
 
     def calibration_settings(self) -> SmoothQuantCalibration:
         source = self.config.experiments.quantization_cost

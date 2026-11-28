@@ -17,7 +17,7 @@ from src.models.config import ModelConfig, TopLevelConfig
 from src.models.model_loader import HuggingFaceModelLoader
 from src.pipeline_runner import ModelLoadingPipelineRunner, PipelineRunner
 from src.pipelines.quantization import SmoothQuantPipelineRunner
-from src.quantizers.smoothquant import SmoothQuantizer
+from src.quantizers.smoothquant import SmoothQuantConfig, SmoothQuantizer
 
 
 class SmoothQuantRealCheck:
@@ -85,7 +85,9 @@ class SmoothQuantRealCheck:
         reference_texts: list[str] | None = None,
         explicit_stage: bool = False,
     ) -> None:
-        assert config.model_loading is not None and config.quantization is not None
+        assert config.model_loading is not None and isinstance(
+            config.quantization, SmoothQuantConfig
+        )
         source = config.experiments.quantization_cost
         assert source is not None and config.benchmarks is not None
         config.model_loading.quantized_path = root / "quantized"

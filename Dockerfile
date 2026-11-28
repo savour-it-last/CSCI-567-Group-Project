@@ -71,6 +71,7 @@ RUN git clone https://github.com/Dao-AILab/fast-hadamard-transform.git /opt/fast
     && FAST_HADAMARD_TRANSFORM_FORCE_BUILD=TRUE MAX_JOBS=2 python -m pip install --no-cache-dir --no-deps --no-build-isolation . \
     && python -m pip check \
     && python -m pip freeze > /opt/quantization-environment.txt
+COPY environment/patches/ environment/patches/
 COPY src/ src/
 COPY base.py .
 COPY configs/ configs/

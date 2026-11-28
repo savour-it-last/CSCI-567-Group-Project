@@ -14,6 +14,7 @@ from src.datasets.datasets import DatasetConfig
 from src.experiments.experiments import ExperimentsConfig
 from src.models.model_loader import ModelLoadingConfig
 from src.quantizers.smoothquant import SmoothQuantConfig
+from src.quantizers.spinquant_cpu import SpinQuantCPUConfig
 
 
 class PathsConfig(BaseModel):
@@ -68,7 +69,7 @@ class BenchmarkConfig(BaseModel):
 
 
 class TopLevelConfig(BaseModel):
-    quantization: SmoothQuantConfig | None = None
+    quantization: SmoothQuantConfig | SpinQuantCPUConfig | None = None
     top_level_path: Path
     paths: PathsConfig
     run: RunConfig
