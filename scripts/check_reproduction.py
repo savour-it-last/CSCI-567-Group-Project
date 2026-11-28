@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from scripts.reproduce_omniquant import OmniQuantReproductionConfig
 from scripts.reproduce_spinquant import SpinQuantReproductionConfig
 from scripts.reproduction import ReproductionConfig
+from src.quantizers.omniquant_cpu import OmniQuantCPUConfig
 
 
 class ReproductionChecks(unittest.TestCase):
@@ -40,10 +41,13 @@ class ReproductionChecks(unittest.TestCase):
             ("activation_symmetric", False),
             ("alpha", float("nan")),
         ):
-            values = OmniQuantReproductionConfig(**self.values).model_dump()
-            values["omniquant_prototype"][field] = value
+            config = yaml.safe_load(
+                (self.root / "configs/omniquant_cpu_smoke.yaml").read_text()
+            )
+            values = config["quantization"]
+            values["settings"][field] = value
             with self.subTest(field=field), self.assertRaises(ValidationError):
-                OmniQuantReproductionConfig(**values)
+                OmniQuantCPUConfig(**values)
 
     def test_smoke_limits_are_positive_and_leave_research_settings_alone(self) -> None:
         config = ReproductionConfig(**self.values)

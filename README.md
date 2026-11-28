@@ -1683,13 +1683,13 @@ change the production research limits. One method runs per Python process.
 python -m scripts.reproduce_smoothquant --config configs/acquisition.yaml
 python -m scripts.reproduce_smoothquant --config configs/acquisition.yaml --restore
 
-python -m scripts.reproduce_omniquant --config configs/acquisition.yaml --prepare-source
-python -m scripts.reproduce_omniquant --config configs/acquisition.yaml
-python -m scripts.reproduce_omniquant --config configs/acquisition.yaml --restore
+python -m scripts.reproduce_omniquant --config configs/omniquant_cpu_smoke.yaml --prepare-source
+python -m scripts.reproduce_omniquant --config configs/omniquant_cpu_smoke.yaml
+python -m scripts.reproduce_omniquant --config configs/omniquant_cpu_smoke.yaml --restore
 
-python -m scripts.reproduce_spinquant --config configs/acquisition.yaml --prepare-source
-python -m scripts.reproduce_spinquant --config configs/acquisition.yaml
-python -m scripts.reproduce_spinquant --config configs/acquisition.yaml --restore
+python -m scripts.reproduce_spinquant --config configs/spinquant_cpu_smoke.yaml --prepare-source
+python -m scripts.reproduce_spinquant --config configs/spinquant_cpu_smoke.yaml
+python -m scripts.reproduce_spinquant --config configs/spinquant_cpu_smoke.yaml --restore
 ```
 
 SmoothQuant calls the production module directly. OmniQuant and SpinQuant are
@@ -1765,3 +1765,25 @@ three measured forwards and all four base benchmark summaries. All 31 rotations
 changed during both optimization runs. CUDA and MPS implementations, Docker
 execution, Qwen adaptation, full calibration and GPU memory scores remain pending.
 The branch remains open until OmniQuant also passes production and combined runs.
+
+### Production OmniQuant CPU implementation
+
+`method: omniquant` with `implementation: cpu` now uses the same native-artifact
+pipeline and experiment runners as the other CPU backend. Use
+`configs/omniquant_cpu_smoke.yaml`: prepare its pinned source once, then invoke
+`python -m src.pipeline_runner --config configs/omniquant_cpu_smoke.yaml`.
+The reproduction script now calls production objects; the duplicated standalone
+prototype was removed. Source/API/GQA adaptations remain pinned and disclosed.
+
+Learned clipping and equivalent transformations consume the calibration texts
+provided by the pipeline and return model/tensor state. Upstream checkpoint writes
+are disabled in this CPU patch; native state is written only at the pipeline boundary.
+Parameter counts are captured before conversion because fake-quantized weights
+become buffers; saved physical bytes still include the full native artifact.
+
+The final explicit-CPU OmniQuant source patch also replaces CUDA AMP/scaler calls
+with disabled CPU scaling/null contexts and removes optional packed-CUDA imports.
+A fresh pinned SmolLM-135M run passed two quantizations, three questions, three
+perplexity windows, three measured forwards and all four benchmark outputs; both
+repetitions updated 420 clipping-parameter tensors. Native offline prompt restoration,
+131 tests, Ruff and strict mypy passed. Combined-method execution is the next check.

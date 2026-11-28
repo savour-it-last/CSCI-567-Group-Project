@@ -6,6 +6,7 @@ from typing import Annotated, Any, Literal, cast
 from pydantic import BaseModel, Field, PositiveInt
 
 from src.models.base import LoadedModel, ModelBundle
+from src.utils import ActivationScaleCollector
 
 
 class SmoothQuantSettings(BaseModel):
@@ -45,22 +46,6 @@ class SmoothQuantConfig(BaseModel):
 class SmoothQuantResult:
     bundle: ModelBundle
     converted_layers: tuple[str, ...]
-
-
-class ActivationScaleCollector:
-    """One bound hook per linear layer; no file I/O or retained computation graph."""
-
-    def __init__(self, name: str, scales: dict[str, Any]) -> None:
-        self.name, self.scales = name, scales
-
-    def __call__(self, module: object, inputs: tuple[Any, ...], output: object) -> None:
-        torch = import_module("torch")
-        values = inputs[0].detach().reshape(-1, inputs[0].shape[-1])
-        current = values.abs().amax(dim=0).float().cpu()
-        previous = self.scales.get(self.name)
-        self.scales[self.name] = (
-            current if previous is None else torch.maximum(previous, current)
-        )
 
 
 class SmoothQuantizer:

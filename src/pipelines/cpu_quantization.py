@@ -17,6 +17,7 @@ from src.models.model_loader import HuggingFaceModelLoader
 from src.models.quantization import QuantizationMeasurement, QuantizationRequest
 from src.pipelines.quantization import SmoothQuantCalibration
 from src.pipelines.quantizer_source import QuantizerSourcePipeline
+from src.quantizers.omniquant_cpu import OmniQuantCPUConfig, OmniQuantCPUQuantizer
 from src.quantizers.spinquant_cpu import SpinQuantCPUConfig, SpinQuantCPUQuantizer
 from src.utils import PathUtils
 
@@ -26,7 +27,7 @@ if TYPE_CHECKING:
 
 class CPUQuantizationArtifact(BaseModel):
     format: Literal["cpu_quantization_accuracy_v1"] = "cpu_quantization_accuracy_v1"
-    recipe: SpinQuantCPUConfig
+    recipe: SpinQuantCPUConfig | OmniQuantCPUConfig
     source_identity: dict[str, str]
     calibration: SmoothQuantCalibration
     model_source: str
@@ -42,7 +43,9 @@ class CPUQuantizationPipelineRunner(BaseMeasuredQuantizer):
 
     def __init__(self, config: TopLevelConfig) -> None:
         if (
-            not isinstance(config.quantization, SpinQuantCPUConfig)
+            not isinstance(
+                config.quantization, (SpinQuantCPUConfig, OmniQuantCPUConfig)
+            )
             or config.model_loading is None
         ):
             raise ValueError("A CPU quantizer recipe and model_loading are required")
@@ -55,11 +58,14 @@ class CPUQuantizationPipelineRunner(BaseMeasuredQuantizer):
             raise ValueError(
                 "Selected CPU implementation requires model_loading.device: cpu"
             )
-        self.backend: BaseCPUQuantizer = SpinQuantCPUQuantizer(self.recipe.settings)
+        if isinstance(self.recipe, SpinQuantCPUConfig):
+            self.backend: BaseCPUQuantizer = SpinQuantCPUQuantizer(self.recipe.settings)
+            patch = SpinQuantCPUQuantizer.PATCH
+        else:
+            self.backend = OmniQuantCPUQuantizer(self.recipe.settings)
+            patch = OmniQuantCPUQuantizer.PATCH
         self.source = QuantizerSourcePipeline(
-            self.recipe.settings.source,
-            config.top_level_path,
-            SpinQuantCPUQuantizer.PATCH,
+            self.recipe.settings.source, config.top_level_path, patch
         )
         self.source.activate()
         cost = config.experiments.quantization_cost
@@ -85,7 +91,7 @@ class CPUQuantizationPipelineRunner(BaseMeasuredQuantizer):
     def source_identity(self) -> dict[str, str]:
         return self.source.identity()
 
-    def save(self, result: CPUQuantizationResult, path: Path) -> None:
+    def save(self, result: CPUQuantizationResult, path: Path, parameters: int) -> None:
         if path.exists():
             raise FileExistsError(path)
         model = cast(Any, result.bundle.model)
@@ -97,7 +103,7 @@ class CPUQuantizationPipelineRunner(BaseMeasuredQuantizer):
             calibration=self.calibration,
             model_source=selected.source,
             model_revision=selected.revision,
-            parameter_count=sum(parameter.numel() for parameter in model.parameters()),
+            parameter_count=parameters,
             converted_layers=result.converted_layers,
             torch_version=str(torch.__version__),
             transformers_version=str(import_module("transformers").__version__),
@@ -162,11 +168,12 @@ class CPUQuantizationPipelineRunner(BaseMeasuredQuantizer):
             raise FileExistsError(request.artifact_path)
         if len(request.calibration_texts) != self.calibration.samples:
             raise ValueError("Calibration sample count differs from config")
+        parameters = sum(parameter.numel() for parameter in model.model.parameters())
         started = perf_counter()
         result = self.backend.convert(model, request.calibration_texts)
         elapsed = perf_counter() - started
         # Native serialization is outside quantization timing, as for SmoothQuant.
-        self.save(result, request.artifact_path)
+        self.save(result, request.artifact_path, parameters)
         return QuantizationMeasurement(
             artifact_path=request.artifact_path,
             elapsed_seconds=elapsed,

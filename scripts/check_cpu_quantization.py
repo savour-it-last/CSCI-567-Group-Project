@@ -8,6 +8,7 @@ from pydantic import ValidationError
 
 from src.factories.quantization_pipelines import QuantizationPipelineFactory
 from src.pipeline_runner import PipelineRunner
+from src.quantizers.omniquant_cpu import OmniQuantCPUConfig, OmniQuantCPUQuantizer
 from src.quantizers.spinquant_cpu import SpinQuantCPUConfig, SpinQuantCPUQuantizer
 
 
@@ -18,6 +19,25 @@ class CPUQuantizationChecks(unittest.TestCase):
         )
         assert isinstance(self.config.quantization, SpinQuantCPUConfig)
         self.recipe = self.config.quantization
+
+    def test_omniquant_arguments_use_configured_precision_and_learning_settings(
+        self,
+    ) -> None:
+        config = PipelineRunner.read_config(
+            Path(__file__).resolve().parents[1] / "configs/omniquant_cpu_smoke.yaml"
+        )
+        assert isinstance(config.quantization, OmniQuantCPUConfig)
+        recipe = config.quantization
+        args = OmniQuantCPUQuantizer(recipe.settings).arguments(3)
+        self.assertEqual(args.nsamples, 3)
+        self.assertEqual(
+            args.weight_quant_params["n_bits"], recipe.settings.weight_bits
+        )
+        self.assertFalse(args.weight_quant_params["symmetric"])
+        self.assertTrue(args.act_quant_params["symmetric"])
+        self.assertEqual(args.let_lr, recipe.settings.let_lr)
+        self.assertFalse(args.real_quant)
+        self.assertIsNone(args.resume)
 
     def test_cpu_implementation_is_explicit_and_paper_symmetry_is_checked(self) -> None:
         self.assertEqual(self.recipe.implementation, "cpu")
