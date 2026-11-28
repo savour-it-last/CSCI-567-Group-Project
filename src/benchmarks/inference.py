@@ -14,7 +14,8 @@ from pydantic import (
 )
 
 from base import BaseBenchmark
-from src.models.benchmark import RunIdentity, RunKey
+from src.models.benchmark import ProcessRSSRecord, RunIdentity, RunKey
+from src.utils import MemoryUtils
 
 
 class InferenceRecord(RunIdentity):
@@ -74,6 +75,8 @@ class InferenceParameters(BaseModel):
 
 
 class InferenceBenchmarkConfig(BaseModel):
+    # Optional benchmark-only projection of the observer CSV; no experiment schema changes.
+    process_rss_column: str | None = None
     input_files: list[Path]
     output_file: Path
     columns: InferenceInputColumns
@@ -81,11 +84,14 @@ class InferenceBenchmarkConfig(BaseModel):
 
 
 class InferenceInput(BaseModel):
+    process_rss_records: list[ProcessRSSRecord] = Field(default_factory=list)
     config: InferenceBenchmarkConfig
     records: list[InferenceRecord]
 
 
 class InferenceResult(RunIdentity):
+    # Maximum of call-end RSS samples, not a process lifetime/within-call peak.
+    max_end_process_rss_bytes: PositiveInt | None = None
     batch_size: PositiveInt
     sequence_length: PositiveInt
     warmup_iterations: NonNegativeInt
@@ -180,6 +186,9 @@ class InferenceBenchmark(BaseBenchmark):
     def calculate(self, data: InferenceInput) -> list[InferenceResult]:
         if not data.records:
             raise ValueError("Inference requires saved call measurements")
+        rss = MemoryUtils.index_rss(
+            data.process_rss_records, {(row.key(), row.call_id) for row in data.records}
+        )
         groups: dict[RunKey, list[InferenceRecord]] = {}
         calls: set[tuple[RunKey, str]] = set()
         for row in data.records:
@@ -204,6 +213,9 @@ class InferenceBenchmark(BaseBenchmark):
             warmups = sum(row.phase == "warmup" for row in records)
             results.append(
                 InferenceResult(
+                    max_end_process_rss_bytes=MemoryUtils.maximum_observed(
+                        [rss.get((row.key(), row.call_id)) for row in measured]
+                    ),
                     **key._asdict(),
                     batch_size=params.batch_size,
                     sequence_length=params.sequence_length,

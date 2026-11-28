@@ -110,7 +110,7 @@ class QuantizationScoreChecks(unittest.TestCase):
         self.assertAlmostEqual(rms.score, math.sqrt(5.5))
         for row in second:
             row.quantization_seconds *= 10
-            row.peak_gpu_memory_bytes *= 10
+            row.memory_bytes *= 10
         local = QuantizationScoreBenchmark().calculate(
             QuantizationScoreInput(config=config, records=first + second)
         )[0]
@@ -191,7 +191,7 @@ class QuantizationScoreChecks(unittest.TestCase):
 
     def test_zero_negative_and_nonfinite_costs_raise(self) -> None:
         row = self.records()[0].model_dump()
-        for metric in ["quantization_seconds", "peak_gpu_memory_bytes"]:
+        for metric in ["quantization_seconds", "memory_bytes"]:
             for value in [0, -1, float("nan"), float("inf")]:
                 with (
                     self.subTest(metric=metric, value=value),
@@ -244,7 +244,7 @@ class QuantizationScoreChecks(unittest.TestCase):
                     **row.model_dump(),
                     "model": model,
                     "quantization_seconds": values[0] * 60,
-                    "peak_gpu_memory_bytes": values[1] * 1000000,
+                    "memory_bytes": values[1] * 1000000,
                 }
             )
             for model, table in [("smollm135m", smol), ("qwen05b", qwen)]

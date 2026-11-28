@@ -4,7 +4,7 @@ from pathlib import Path
 from statistics import fmean
 from typing import Annotated, Any, Literal, NamedTuple
 
-from pydantic import BaseModel, Field, FiniteFloat, PositiveInt
+from pydantic import AliasChoices, BaseModel, Field, FiniteFloat, PositiveInt
 
 from base import BaseBenchmark
 from src.models.benchmark import RunIdentity, RunKey
@@ -15,7 +15,12 @@ class QuantizationScoreRecord(RunIdentity):
     complete_run: bool
     time_aggregation: Annotated[str, Field(min_length=1)]
     quantization_seconds: Annotated[FiniteFloat, Field(gt=0)]
-    peak_gpu_memory_bytes: Annotated[FiniteFloat, Field(gt=0)]
+    memory_bytes: Annotated[
+        FiniteFloat,
+        Field(
+            gt=0, validation_alias=AliasChoices("memory_bytes", "peak_gpu_memory_bytes")
+        ),
+    ]
 
 
 class QuantizationScoreColumns(BaseModel):
@@ -28,10 +33,15 @@ class QuantizationScoreColumns(BaseModel):
     complete_run: str
     time_aggregation: str
     quantization_seconds: str
-    peak_gpu_memory_bytes: str
+    memory_bytes: str = Field(
+        validation_alias=AliasChoices("memory_bytes", "peak_gpu_memory_bytes")
+    )
 
 
 class QuantizationScoreParameters(BaseModel):
+    memory_measure: Literal["cuda_allocator_peak", "max_end_process_rss_proxy"] = (
+        "cuda_allocator_peak"
+    )
     models: Annotated[list[str], Field(min_length=1)]
     datasets: Annotated[dict[str, str], Field(min_length=1)]
     variants: Annotated[list[str], Field(min_length=1)]
@@ -62,6 +72,8 @@ class QuantizationScoreKey(NamedTuple):
 
 
 class QuantizationScoreResult(BaseModel):
+    memory_measure: Literal["cuda_allocator_peak", "max_end_process_rss_proxy"]
+    score_name: Literal["slmq_quant", "slmq_quant_cpu_proxy"]
     model: str | None
     variant: str
     protocol_id: str
@@ -153,7 +165,7 @@ class QuantizationScoreBenchmark(BaseBenchmark):
                 )
             references[pool_key] = (
                 max(row.quantization_seconds for row in rows),
-                max(row.peak_gpu_memory_bytes for row in rows),
+                max(row.memory_bytes for row in rows),
             )
         inputs_complete = {
             protocol: all(
@@ -183,7 +195,7 @@ class QuantizationScoreBenchmark(BaseBenchmark):
                 for reference, row in zip(reference_values, rows, strict=True)
             ]
             memory_ratios = [
-                reference[1] / row.peak_gpu_memory_bytes
+                reference[1] / row.memory_bytes
                 for reference, row in zip(reference_values, rows, strict=True)
             ]
             components = [time_ratios, memory_ratios]
@@ -195,6 +207,10 @@ class QuantizationScoreBenchmark(BaseBenchmark):
             )
             results.append(
                 QuantizationScoreResult(
+                    memory_measure=params.memory_measure,
+                    score_name="slmq_quant_cpu_proxy"
+                    if params.memory_measure == "max_end_process_rss_proxy"
+                    else "slmq_quant",
                     **group_key._asdict(),
                     time_aggregation=rows[0].time_aggregation,
                     repetitions=rows[0].repetitions,

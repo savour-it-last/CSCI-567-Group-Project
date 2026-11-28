@@ -1,0 +1,161 @@
+# Benchmark-only CPU proxy demonstration matching the Qwen OmniQuant CPU preset.
+# Change root/files/cohort for your saved runs. No model or GPU is loaded.
+# Our adaptation: max of measured-call END RSS (or quantization repetition END RSS).
+# It is NOT a within-call peak, GPU measurement or paper-comparable memory score.
+# GPU columns remain empty on CPU. Proxy output names and rows state their meaning.
+# CPU TPS and actual native artifact storage are used; no integer speed/size is inferred.
+# The 2-width quantization normalization pool below is for flow testing only.
+top_level_path: ../work/qwen_omniquant_cpu_smoke
+paths:
+  datasets: inputs/datasets
+  full_models: inputs/models/full
+run:
+  model: qwen05b
+  modules:
+  - inference
+  - quantization_cost
+  - slmq_infer
+  - slmq_quant
+model_loading: null
+quantization: null
+models: {}
+datasets: {}
+experiments:
+  accuracy:
+    datasets: {}
+  perplexity:
+    dataset: wikitext2
+    split: test
+    text_column: text
+  inference:
+    dataset: wikitext2
+    split: test
+    text_column: text
+benchmarks:
+  input_path: runs
+  output_path: comparisons
+  skip_existing_outputs: false
+  accuracy: null
+  perplexity: null
+  inference:
+    input_files:
+    - fp16/experiments/inference.csv
+    - omniquant_w8a8/experiments/inference.csv
+    - omniquant_w4a8/experiments/inference.csv
+    output_file: inference_cpu_proxy_inputs.csv
+    columns:
+      model: model
+      variant: variant
+      dataset: dataset
+      split: split
+      protocol_id: protocol_id
+      call_id: call_id
+      entry_id: entry_id
+      session_id: session_id
+      phase: phase
+      iteration: iteration
+      batch_size: batch_size
+      sequence_length: sequence_length
+      processed_tokens: tokens
+      elapsed_seconds: latency_s
+      peak_gpu_memory_bytes: gpu_peak_bytes
+      model_storage_bytes: stored_bytes
+      model_parameters: parameter_count
+      macs: mac_count
+    params:
+      batch_size: 1
+      sequence_length: 32
+      warmup_iterations: 1
+      measured_iterations: 3
+      require_gpu_memory: false
+      require_fixed_input: true
+      require_complete_run: true
+      throughput_aggregation: mean_iteration
+    process_rss_column: end_process_rss_bytes
+  quantization_cost:
+    input_files:
+    - omniquant_w8a8/experiments/quantization_cost.csv
+    - omniquant_w4a8/experiments/quantization_cost.csv
+    output_file: quantization_cost_cpu_proxy_inputs.csv
+    columns:
+      model: model
+      variant: variant
+      dataset: dataset
+      split: split
+      protocol_id: protocol_id
+      call_id: call_id
+      repetition: repetition
+      elapsed_seconds: quantization_elapsed_s
+      peak_gpu_memory_bytes: quantization_peak_bytes
+    params:
+      expected_repetitions: 2
+      require_gpu_memory: false
+      require_complete_run: true
+      time_aggregation: mean
+    process_rss_column: end_process_rss_bytes
+  slmq_perf: null
+  slmq_infer:
+    input_files:
+    - ../comparisons/inference_cpu_proxy_inputs.csv
+    output_file: slmq_infer_cpu_proxy.csv
+    columns:
+      model: model
+      variant: variant
+      dataset: dataset
+      split: split
+      protocol_id: protocol_id
+      batch_size: batch_size
+      sequence_length: sequence_length
+      warmup_iterations: warmup_iterations
+      measured_iterations: measured_iterations
+      processed_tokens: processed_tokens
+      throughput_aggregation: throughput_aggregation
+      complete_run: complete_run
+      model_size: model_storage_bytes
+      tokens_per_second: tokens_per_second
+      macs_per_call: macs_per_call
+      memory_bytes: max_end_process_rss_bytes
+    params:
+      baseline_variant: fp16
+      models:
+      - qwen05b
+      datasets:
+        wikitext2: test
+      require_complete_cohort: true
+      require_complete_inputs: true
+      aggregation_scope: per_model
+      cohort_aggregation: mean_ratios_then_rms
+      efficiency_measure: tokens_per_second
+      model_size_measure: storage_bytes
+      score_scale: 100
+      memory_measure: max_end_process_rss_proxy
+  slmq_quant:
+    input_files:
+    - ../comparisons/quantization_cost_cpu_proxy_inputs.csv
+    output_file: slmq_quant_cpu_proxy.csv
+    columns:
+      model: model
+      variant: variant
+      dataset: dataset
+      split: split
+      protocol_id: protocol_id
+      repetitions: repetitions
+      complete_run: complete_run
+      time_aggregation: time_aggregation
+      quantization_seconds: quantization_seconds
+      memory_bytes: max_end_process_rss_bytes
+    params:
+      models:
+      - qwen05b
+      datasets:
+        wikitext2: train
+      variants:
+      - omniquant_w8a8
+      - omniquant_w4a8
+      require_complete_cohort: true
+      require_complete_inputs: true
+      normalization_scope: per_model_dataset
+      aggregation_scope: per_model
+      cohort_aggregation: mean_ratios_then_rms
+      score_scale: 100
+      memory_measure: max_end_process_rss_proxy

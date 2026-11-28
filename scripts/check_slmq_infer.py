@@ -82,7 +82,7 @@ class InferenceScoreChecks(unittest.TestCase):
             )
             for row in self.records()
         ]
-        second[1].peak_gpu_memory_bytes /= 2
+        second[1].memory_bytes /= 2
         second[1].model_size /= 2
         second[1].macs_per_call /= 2
         records.extend(second)
@@ -180,7 +180,7 @@ class InferenceScoreChecks(unittest.TestCase):
     def test_invalid_metrics_never_become_zero_or_infinite_scores(self) -> None:
         row = self.records()[0].model_dump()
         for metric in [
-            "peak_gpu_memory_bytes",
+            "memory_bytes",
             "model_size",
             "tokens_per_second",
             "macs_per_call",
@@ -235,7 +235,7 @@ class InferenceScoreChecks(unittest.TestCase):
                 [(base_memory, base_size, base_macs), (memory, size, macs)],
                 strict=True,
             ):
-                row.peak_gpu_memory_bytes = values[0] * 1000000
+                row.memory_bytes = values[0] * 1000000
                 row.model_size = values[1] * 1000000
                 row.macs_per_call = values[2] * 1000000000
             result = InferenceScoreBenchmark().calculate(
