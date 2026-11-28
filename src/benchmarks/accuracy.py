@@ -50,6 +50,7 @@ class AccuracyParameters(BaseModel):
     aggregation: Literal["micro", "macro"]
     score_scale: Annotated[FiniteFloat, Field(gt=0)]
     baseline_variant: str | None
+    zero_baseline: Literal["error", "record_null"] = "error"
 
 
 class AccuracyBenchmarkConfig(BaseModel):
@@ -73,6 +74,9 @@ class AccuracyResult(RunIdentity):
     scaled_accuracy: FiniteFloat
     accuracy_retention: FiniteFloat | None
     scaled_accuracy_retention: FiniteFloat | None
+    retention_status: Literal[
+        "not_requested", "reference", "defined", "undefined_zero_baseline"
+    ] = "not_requested"
 
 
 class AccuracyBenchmark(BaseBenchmark):
@@ -197,10 +201,18 @@ class AccuracyBenchmark(BaseBenchmark):
         if config.baseline_variant is not None:
             for (key, rule), result in results.items():
                 if key.variant == config.baseline_variant:
+                    results[(key, rule)] = result.model_copy(
+                        update={"retention_status": "reference"}
+                    )
                     continue
                 baseline_key = key._replace(variant=config.baseline_variant)
                 baseline_accuracy = results[(baseline_key, rule)].accuracy
                 if baseline_accuracy == 0:
+                    if config.zero_baseline == "record_null":
+                        results[(key, rule)] = result.model_copy(
+                            update={"retention_status": "undefined_zero_baseline"}
+                        )
+                        continue
                     raise ValueError(
                         "Accuracy retention is undefined for a zero baseline"
                     )
@@ -208,6 +220,7 @@ class AccuracyBenchmark(BaseBenchmark):
                 results[(key, rule)] = AccuracyResult.model_validate(
                     {
                         **result.model_dump(),
+                        "retention_status": "defined",
                         "accuracy_retention": retention,
                         "scaled_accuracy_retention": retention * config.score_scale,
                     }
