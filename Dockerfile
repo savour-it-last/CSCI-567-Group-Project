@@ -63,6 +63,14 @@ RUN git clone https://github.com/mit-han-lab/smoothquant.git /opt/smoothquant \
     && python -m pip install --no-cache-dir --no-deps --no-build-isolation . \
     && python -m pip check \
     && python -m pip freeze > /opt/quantization-environment.txt
+# Compile against the SAME Torch/CUDA used above; no package installation at run time.
+# NVIDIA build/run validation is pending; this Mac cannot compile CUDA extensions.
+RUN git clone https://github.com/Dao-AILab/fast-hadamard-transform.git /opt/fast-hadamard-transform \
+    && cd /opt/fast-hadamard-transform \
+    && git checkout --detach e7706faf8d1c3b9f241e36860640ad1dac644ede \
+    && FAST_HADAMARD_TRANSFORM_FORCE_BUILD=TRUE MAX_JOBS=2 python -m pip install --no-cache-dir --no-deps --no-build-isolation . \
+    && python -m pip check \
+    && python -m pip freeze > /opt/quantization-environment.txt
 COPY src/ src/
 COPY base.py .
 COPY configs/ configs/

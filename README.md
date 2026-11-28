@@ -1615,8 +1615,9 @@ check additionally compares saved/restored tensors and logits with an in-memory
 reference, then hides the full checkpoint before fresh-process experiment runs.
 Use the configured check with `device: cuda:0` to validate the target GPU. The
 `--tiny` check is deliberately CPU-only and does not substitute for that check.
-OmniQuant/SpinQuant, their patches and extensions will join this common image in
-separate method commits; no alternative Python/CUDA environment will be added.
+OmniQuant/SpinQuant production adapters will join in separate method commits.
+Their standalone prototype dependencies already share this image; no alternative
+Python/CUDA environment is added.
 
 Validation for this method: all 122 SDK-free tests, Ruff lint/format, strict mypy
 and shell syntax passed. Real seeded Llama/Qwen2 tests passed reference tensor/
@@ -1627,7 +1628,7 @@ perplexity, inference, per-module continuation and saved-data benchmark handoff.
 Temporary quantized checkpoints/results were removed; source downloads were
 retained. These are smoke checks, not paper results. The shared Docker build,
 CUDA execution/telemetry, MPS quantization, larger models and full research runs
-remain untested. OmniQuant/SpinQuant remain unimplemented.
+remain untested. OmniQuant/SpinQuant production adapters remain unimplemented.
 
 ### Notebook audit before the next method
 
@@ -1669,34 +1670,56 @@ seeded Llama/Qwen2 pipeline checks at both widths, and pretrained SmolLM/Qwen
 W4A8 CPU FP16 quantize/save/restore/accuracy/perplexity/inference/continuation/
 benchmark checks with small calibration inputs. Full 512-sample calibration,
 CUDA and Docker execution remain untested. OmniQuant and SpinQuant are next,
-each in its own tested commit; they are not yet claimed implemented.
+each in its own tested commit; the prototypes below are not production adapters.
 
-### Standalone SmoothQuant reproduction
+### Standalone quantization trials
 
-Run `python -m scripts.reproduce_smoothquant --config configs/acquisition.yaml`
-to acquire the selected model/calibration input, call the production SmoothQuant
-module, save its native checkpoint and generate the configured prompt. The
-`reproduction` section provides separate small trial limits, output path and exact
-runtime checks; production research limits stay unchanged. Use `--restore` to
-require an existing checkpoint without recalibration.
+Each driver reads `configs/acquisition.yaml`, acquires only the selected model
+and calibration dataset, quantizes, saves, and generates the configured prompt.
+`reproduction` supplies the small trial limits and output location. It does not
+change the production research limits. One method runs per Python process.
 
-Real pinned SmolLM-135M CPU FP16 W8A8/W4A8 generation and fresh-process offline
-reloads passed. This is floating quantization-error evaluation. CUDA execution
-and Docker builds remain untested. OmniQuant/SpinQuant prototypes follow in their
-own commits; neither is registered as a production backend here.
+```bash
+python -m scripts.reproduce_smoothquant --config configs/acquisition.yaml
+python -m scripts.reproduce_smoothquant --config configs/acquisition.yaml --restore
 
-### Standalone OmniQuant prototype
+python -m scripts.reproduce_omniquant --config configs/acquisition.yaml --prepare-source
+python -m scripts.reproduce_omniquant --config configs/acquisition.yaml
+python -m scripts.reproduce_omniquant --config configs/acquisition.yaml --restore
 
-`python -m scripts.reproduce_omniquant --config configs/acquisition.yaml --prepare-source`
-prepares pinned upstream source and the checked-in compatibility patch without
-installing packages or loading a model. Run without that flag to calibrate and
-generate; `--restore` requires saved native state and verifies reference logits.
-The script reads the same YAML and shares model/dataset acquisition.
+python -m scripts.reproduce_spinquant --config configs/acquisition.yaml --prepare-source
+python -m scripts.reproduce_spinquant --config configs/acquisition.yaml
+python -m scripts.reproduce_spinquant --config configs/acquisition.yaml --restore
+```
 
-This prototype implements learned clipping and equivalent transformations with
-asymmetric W4/W8 weights and symmetric A8 activations. Its Transformers/dtype/GQA
-patch is our explicit adaptation, not recovered author code. Real SmolLM-135M CPU
-FP16 W8A8/W4A8 generation and fresh-process offline restoration passed, including
-210 active operators and 420 updated clipping-parameter tensors per trial. The
-prototype is not registered in the production pipeline. CUDA, Docker, Qwen/larger
-model adaptation and full research calibration remain unvalidated.
+SmoothQuant calls the production module directly. OmniQuant and SpinQuant are
+standalone prototypes, pending their own integration commits; their drivers will
+switch to the shared module when integrated. `--prepare-source` checks out pinned
+upstream source and applies checked-in patches; it installs no packages and loads
+no model. Existing artifacts log a warning and restore. `--restore` requires an
+artifact and never starts calibration. Changed recipes require a new output path.
+
+Outputs go under `top_level_path/reproduction.output_path/<model>/<method>_w<bits>a8`.
+SmoothQuant uses its production native checkpoint and cost CSV. OmniQuant saves
+tensor state, a recipe, training evidence and a fresh-load reference-logit check.
+SpinQuant saves learned rotations, tensor state and its recipe. These standalone
+outputs are exploratory artifacts, not experiment CSV inputs or paper results.
+
+All GPU trials use the common `quantization` Docker target: Python 3.11.14,
+Torch 2.9.1/cu130, Transformers 4.44.2, Accelerate 0.34.2 and Datasets 2.20.0.
+Prototype dependencies and the pinned Hadamard CUDA extension are installed at
+image build time. Override the image entrypoint with `--entrypoint python` to
+invoke a driver, mount data, and use `--gpus all`. Docker build and CUDA execution
+have **not** been validated here. CPU diagnostics explicitly change the configured
+Python patch version to the installed 3.11.18; SpinQuant rejects CPU/MPS.
+
+Validation: real pinned SmolLM-135M CPU FP16 trials passed SmoothQuant and OmniQuant
+W8A8/W4A8 quantization, text generation and fresh-process offline restoration. OmniQuant confirmed
+210 active operators and 420 updated clipping-parameter tensors; restored logits matched.
+Its compatibility patch adapts Transformers APIs, dtype handling and grouped-query
+attention (shared per-KV-head scales). This is our disclosed adaptation, not
+recovered author code. SpinQuant source preparation and CPU rejection passed;
+rotation learning, CUDA quantization and reload remain untested. Qwen/bigger-model
+prototype support, full calibration and research-quality accuracy are unvalidated.
+All three paths use the upstream floating simulation approach for accuracy; these
+trials do not demonstrate packed integer execution or deployment speedups.

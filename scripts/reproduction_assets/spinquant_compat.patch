@@ -1,0 +1,48 @@
+--- a/optimize_rotation.py
++++ b/optimize_rotation.py
+@@ -92,14 +92,16 @@
+     )
+     log.info("Complete tokenizer loading...")
+     model.config.use_cache = False
+-    calibration_datasets = datasets.load_dataset(
+-        "Salesforce/wikitext", "wikitext-2-raw-v1"
+-    )
++    calibration_datasets = datasets.load_from_disk(os.environ["SPINQUANT_DATASET_PATH"])
+     train_data = CustomJsonDataset(
+         calibration_datasets["train"],
+         tokenizer,
+         block_size=min(training_args.model_max_length, 2048),
+     )
++
++    train_data.data = train_data.data[:int(os.environ["SPINQUANT_CALIBRATION_RECORDS"])]
++    if not train_data.data:
++        raise ValueError("No calibration windows at the configured length")
+
+     trainable_parameters = [model.R1.weight] + [
+         model.model.layers[i].self_attn.R2.weight
+--- a/utils/data_utils.py
++++ b/utils/data_utils.py
+@@ -9,6 +9,7 @@
+ # Licensed under Apache License 2.0.
+
+ import random
++import os
+ from typing import Any, Dict
+
+ import datasets
+@@ -21,13 +22,13 @@
+         tokenizer = transformers.AutoTokenizer.from_pretrained(model, use_fast=False)
+
+     if eval_mode:
+-        testdata = datasets.load_dataset("Salesforce/wikitext", "wikitext-2-raw-v1")[
++        testdata = datasets.load_from_disk(os.environ["SPINQUANT_DATASET_PATH"])[
+             "test"
+         ]
+         testenc = tokenizer("\n\n".join(testdata["text"]), return_tensors="pt")
+         return testenc
+     else:
+-        traindata = datasets.load_dataset("Salesforce/wikitext", "wikitext-2-raw-v1")[
++        traindata = datasets.load_from_disk(os.environ["SPINQUANT_DATASET_PATH"])[
+             "train"
+         ]
+         trainenc = tokenizer("\n\n".join(traindata["text"]), return_tensors="pt")
