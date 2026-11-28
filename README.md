@@ -1684,3 +1684,19 @@ Real pinned SmolLM-135M CPU FP16 W8A8/W4A8 generation and fresh-process offline
 reloads passed. This is floating quantization-error evaluation. CUDA execution
 and Docker builds remain untested. OmniQuant/SpinQuant prototypes follow in their
 own commits; neither is registered as a production backend here.
+
+### Standalone OmniQuant prototype
+
+`python -m scripts.reproduce_omniquant --config configs/acquisition.yaml --prepare-source`
+prepares pinned upstream source and the checked-in compatibility patch without
+installing packages or loading a model. Run without that flag to calibrate and
+generate; `--restore` requires saved native state and verifies reference logits.
+The script reads the same YAML and shares model/dataset acquisition.
+
+This prototype implements learned clipping and equivalent transformations with
+asymmetric W4/W8 weights and symmetric A8 activations. Its Transformers/dtype/GQA
+patch is our explicit adaptation, not recovered author code. Real SmolLM-135M CPU
+FP16 W8A8/W4A8 generation and fresh-process offline restoration passed, including
+210 active operators and 420 updated clipping-parameter tensors per trial. The
+prototype is not registered in the production pipeline. CUDA, Docker, Qwen/larger
+model adaptation and full research calibration remain unvalidated.

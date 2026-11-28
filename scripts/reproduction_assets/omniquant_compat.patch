@@ -1,0 +1,222 @@
+--- a/models/int_llama_layer.py
++++ b/models/int_llama_layer.py
+@@ -94,6 +94,10 @@
+             args.p_quant_params, args.v_quant_params, matmul_func=torch.matmul
+         )
+
++        for projection in (self.q_proj, self.v_proj):
++            projection.num_key_value_groups = self.num_key_value_groups
++            projection.head_dim = self.head_dim
++
+         self.use_weight_quant = False
+         self.use_act_quant = False
+
+@@ -108,6 +112,8 @@
+         past_key_value: Optional[Tuple[torch.Tensor]] = None,
+         output_attentions: bool = False,
+         use_cache: bool = False,
++        cache_position=None,
++        position_embeddings=None,
+     ) -> Tuple[torch.Tensor, Optional[torch.Tensor], Optional[Tuple[torch.Tensor]]]:
+         bsz, q_len, _ = hidden_states.size()
+
+@@ -121,7 +127,9 @@
+         kv_seq_len = key_states.shape[-2]
+         if past_key_value is not None:
+             kv_seq_len += past_key_value[0].shape[-2]
+-        cos, sin = self.rotary_emb(value_states, seq_len=kv_seq_len)
++        if past_key_value is not None or use_cache:
++            raise NotImplementedError("This prototype requires use_cache=False")
++        cos, sin = self.rotary_emb(value_states, position_ids) if position_embeddings is None else position_embeddings
+         query_states, key_states = apply_rotary_pos_emb(query_states, key_states, cos, sin, position_ids)
+
+
+@@ -149,6 +157,7 @@
+             )
+
+         if attention_mask is not None:
++            attention_mask = attention_mask[..., :key_states.shape[-2]]
+             if attention_mask.size() != (bsz, 1, q_len, kv_seq_len):
+                 raise ValueError(
+                     f"Attention mask should be of size {(bsz, 1, q_len, kv_seq_len)}, but is {attention_mask.size()}"
+@@ -218,6 +227,8 @@
+         past_key_value: Optional[Tuple[torch.Tensor]] = None,
+         output_attentions: Optional[bool] = False,
+         use_cache: Optional[bool] = False,
++        cache_position=None,
++        position_embeddings=None,
+     ) -> Tuple[torch.FloatTensor, Optional[Tuple[torch.FloatTensor, torch.FloatTensor]]]:
+         """
+         Args:
+@@ -245,6 +256,8 @@
+             past_key_value=past_key_value,
+             output_attentions=output_attentions,
+             use_cache=use_cache,
++            cache_position=cache_position,
++            position_embeddings=position_embeddings,
+         )
+         hidden_states = residual + hidden_states
+
+--- a/models/transformation.py
++++ b/models/transformation.py
+@@ -1,6 +1,12 @@
+
+ import torch
+ import pdb
++
++def repeat_kv_scales(values, projection):
++    groups = getattr(projection, "num_key_value_groups", 1)
++    if groups == 1:
++        return values
++    return values.reshape(-1, 1, projection.head_dim).expand(-1, groups, -1).reshape(-1)
+
+ class TruncateFunction(torch.autograd.Function):
+     @staticmethod
+@@ -41,32 +47,30 @@
+         fc.temp_weight = fc.weight * scales.view(1,-1)
+
+
+-def smooth_fc_fc_temporary(fc1, fc2, scales,shifts=None):
+-    # only support for v_proj and out_proh now.
++def smooth_fc_fc_temporary(fc1, fc2, scales, shifts=None):
+     fc1.use_temporary_parameter = True
+     fc2.use_temporary_parameter = True
+-    if hasattr(fc1, 'temp_weight'):
+-        fc1.temp_bias = fc1.temp_bias - shifts
+-        fc1.temp_bias = fc1.temp_bias/scales.view(-1)
+-        fc1.temp_weight = fc1.temp_weight/scales.view(-1,1)
+-    else:
+-        fc1.temp_bias = fc1.bias/scales.view(-1)
+-        fc1.temp_weight = fc1.weight/scales.view(-1,1)
+-
+-    if hasattr(fc2, 'bias') and fc2.bias is not None:
+-        fc2.temp_bias = fc2.bias + fc2.weight@shifts
+-    else:
+-        fc2.temp_bias = fc2.weight@shifts
+-    fc2.temp_weight = fc2.weight * scales.view(1,-1)
++    shifts = torch.zeros_like(scales) if shifts is None else shifts
++    weight = fc1.temp_weight if hasattr(fc1, "temp_weight") else fc1.weight
++    bias = fc1.temp_bias if hasattr(fc1, "temp_bias") else fc1.bias
++    bias = torch.zeros_like(scales) if bias is None else bias
++    fc1.temp_bias = (bias - shifts) / scales
++    fc1.temp_weight = weight / scales.view(-1, 1)
++    expanded_scales, expanded_shifts = repeat_kv_scales(scales, fc1), repeat_kv_scales(shifts, fc1)
++    fc2.temp_bias = fc2.weight @ expanded_shifts
++    if fc2.bias is not None:
++        fc2.temp_bias = fc2.temp_bias + fc2.bias
++    fc2.temp_weight = fc2.weight * expanded_scales.view(1, -1)
+
+
+ def smooth_q_k_temporary(q_proj, k_proj, scales):
+     q_proj.use_temporary_parameter = True
+     k_proj.use_temporary_parameter = True
+-    q_proj.temp_weight = q_proj.temp_weight/scales.view(-1,1)
+-    q_proj.temp_bias = q_proj.temp_bias/scales.view(-1)
+-    k_proj.temp_weight = k_proj.temp_weight*scales.view(-1,1)
+-    k_proj.temp_bias = k_proj.temp_bias*scales.view(-1)
++    expanded = repeat_kv_scales(scales, q_proj)
++    q_proj.temp_weight = q_proj.temp_weight / expanded.view(-1, 1)
++    q_proj.temp_bias = q_proj.temp_bias / expanded
++    k_proj.temp_weight = k_proj.temp_weight * scales.view(-1, 1)
++    k_proj.temp_bias = k_proj.temp_bias * scales
+
+ def smooth_ln_fcs_inplace(ln, fcs, scales,shifts):
+     ln.use_temporary_parameter = False
+@@ -90,25 +94,26 @@
+         fc.weight.mul_(scales.view(1,-1))
+
+
+-def smooth_fc_fc_inplace(fc1, fc2, scales,shifts=None):
+-    # only support for v_proj and out_proh now.
++def smooth_fc_fc_inplace(fc1, fc2, scales, shifts=None):
+     fc1.use_temporary_parameter = False
+     fc2.use_temporary_parameter = False
+-    fc1.bias.sub_(shifts)
+-    fc1.bias.div_(scales.view(-1))
+-    fc1.weight.div_(scales.view(-1,1))
+-
+-    if hasattr(fc2, 'bias') and fc2.bias is not None:
+-        fc2.bias.add_(fc2.weight@shifts)
++    shifts = torch.zeros_like(scales) if shifts is None else shifts
++    fc1.bias.sub_(shifts).div_(scales)
++    fc1.weight.div_(scales.view(-1, 1))
++    expanded_scales, expanded_shifts = repeat_kv_scales(scales, fc1), repeat_kv_scales(shifts, fc1)
++    correction = fc2.weight @ expanded_shifts
++    if fc2.bias is not None:
++        fc2.bias.add_(correction)
+     else:
+         del fc2.bias
+-        fc2.register_buffer('bias',fc2.weight@shifts)
+-    fc2.weight.mul_(scales.view(1,-1))
++        fc2.register_buffer("bias", correction)
++    fc2.weight.mul_(expanded_scales.view(1, -1))
+
+-def smooth_q_k_inplace(q_proj, k_proj, scales,):
++def smooth_q_k_inplace(q_proj, k_proj, scales):
+     q_proj.use_temporary_parameter = False
+     k_proj.use_temporary_parameter = False
+-    q_proj.weight.div_(scales.view(-1,1))
+-    q_proj.bias.div_(scales.view(-1))
+-    k_proj.weight.mul_(scales.view(-1,1))
+-    k_proj.bias.mul_(scales.view(-1))
++    expanded = repeat_kv_scales(scales, q_proj)
++    q_proj.weight.div_(expanded.view(-1, 1))
++    q_proj.bias.div_(expanded)
++    k_proj.weight.mul_(scales.view(-1, 1))
++    k_proj.bias.mul_(scales)
+--- a/quantize/int_linear.py
++++ b/quantize/int_linear.py
+@@ -59,6 +59,9 @@
+         if self.use_act_quant and not self.disable_input_quant:
+             input = self.act_quantizer(input)
+
++        input = input.to(device=weight.device, dtype=weight.dtype)
++        if bias is not None:
++            bias = bias.to(device=weight.device, dtype=weight.dtype)
+         out = self.fwd_func(input, weight, bias, **self.fwd_kwargs)
+
+
+--- a/quantize/omniquant.py
++++ b/quantize/omniquant.py
+@@ -221,7 +221,7 @@
+             use_shift = False                   # deactivate channel-wise shifting for llama model and weight-only quantization
+         if args.let:
+             # init channel-wise scaling and shift
+-            qlayer.register_parameter("qkt_smooth_scale",torch.nn.Parameter(torch.ones(layer.self_attn.q_proj.out_features,device=dev, dtype=dtype)))
++            qlayer.register_parameter("qkt_smooth_scale",torch.nn.Parameter(torch.ones(layer.self_attn.k_proj.out_features,device=dev, dtype=dtype)))
+             for name,module in qlayer.named_modules():
+                 if isinstance(module, QuantLinear):
+                     for key in pairs.keys():
+@@ -229,6 +229,8 @@
+                             act = act_scales[f"{layer_name_prefix}.{i}.{name}"].to(device=dev, dtype=dtype).clamp(min=1e-5)
+                             weight = module.weight.abs().max(dim=0)[0].clamp(min=1e-5)
+                             scale = (act.pow(args.alpha)/weight.pow(1-args.alpha)).clamp(min=1e-5)
++                            if key == "o_proj" and qlayer.self_attn.num_key_value_groups > 1:
++                                scale = scale.reshape(qlayer.self_attn.num_key_value_heads, qlayer.self_attn.num_key_value_groups, qlayer.self_attn.head_dim).mean(dim=1).reshape(-1)
+                             if use_shift and not is_llama:
+                                 shift = act_shifts[f"{layer_name_prefix}.{i}.{name}"].to(device=dev, dtype=dtype)
+                             else:
+@@ -261,8 +263,7 @@
+                         if args.aug_loss:
+                             loss += loss_func(fp_inps_2[index:index+args.batch_size,], quant_out)
+                     if not math.isfinite(loss.item()):
+-                        logger.info("Loss is NAN, stopping training")
+-                        pdb.set_trace()
++                        raise FloatingPointError("OmniQuant loss is nonfinite")
+
+                     loss_list.append(loss.detach().cpu())
+                     optimizer.zero_grad()
+@@ -271,7 +272,7 @@
+
+                 loss_mean = torch.stack(loss_list).mean()
+                 norm_mean = torch.stack(norm_list).mean()
+-                logger.info(f"layer {i} iter {epochs} loss:{loss_mean} norm:{norm_mean} max memory_allocated {torch.cuda.max_memory_allocated(lm._device) / 1024**2} ")
++                logger.info(f"layer {i} iter {epochs} loss:{loss_mean} norm:{norm_mean} max memory_allocated {(torch.cuda.max_memory_allocated(lm._device) / 1024**2 if torch.device(dev).type == 'cuda' else None)} ")
+             clear_temp_variable(qlayer)
+             del optimizer
+         qlayer.half()
+@@ -320,4 +321,3 @@
+     gc.collect()
+     model.config.use_cache = use_cache
+     return model
+-

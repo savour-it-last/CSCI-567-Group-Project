@@ -670,3 +670,38 @@ reproduction:
     transformers: "4.44.2"
     accelerate: "0.34.2"
     datasets: "2.20.0"
+
+omniquant_prototype:
+  # Standalone trial only; no production OmniQuant adapter is registered yet.
+  source:
+    repository: vendor/OmniQuant
+    url: https://github.com/OpenGVLab/OmniQuant.git
+    revision: feffe8ea87d80f7bb57b6e25e7cff9dc950fcc14
+  # THIS is what they did: W8A8 or W4A8, asymmetric W / symmetric A.
+  weight_bits: 8
+  activation_bits: 8
+  weight_symmetric: false
+  activation_symmetric: true
+  # Our minimal trial, not a recovered paper epoch/batch count.
+  epochs: 1
+  batch_size: 1
+  seed: 2
+  lwc: true
+  let: true
+  # Our explicit upstream trial settings, not recovered from the paper.
+  augmented_loss: false
+  deactivate_amp: true
+  probability_bits: 16
+  weight_group_size: null
+  weight_quantization: per_channel
+  activation_quantization: per_token
+  # Pinned upstream defaults; these values are not specified in the paper.
+  alpha: 0.5
+  let_lr: 0.005
+  lwc_lr: 0.01
+  weight_decay: 0.0
+  text_separator: "\n\n"
+  comparison_rtol: 0.0001
+  comparison_atol: 0.00001
+  linear_operators_per_layer: 7  # Fixed Llama projections; not a tuning knob.
+  lwc_initial_value: 4          # Fixed by pinned upstream initialization.

@@ -6,4 +6,5 @@ numpy==1.26.4
 safetensors==0.4.5
 sentencepiece==0.2.1
 # Pinned SmoothQuant source and its Qwen2 dispatch patch are installed at build time.
-# Extend THIS shared stack for OmniQuant/SpinQuant in their own commits.
+# Standalone OmniQuant prototype dependency in the SAME shared environment.
+termcolor==2.4.0
