@@ -45,6 +45,7 @@ from src.experiments.multiple_choice import (
     AccuracyChoiceEntry,
     AccuracyEntryBuilder,
     AccuracyExecutionConfig,
+    AccuracyExperiment,
     AccuracyInputValidator,
 )
 from src.experiments.perplexity import (
@@ -537,9 +538,7 @@ class AccuracyPipelineRunner:
         ObservationMetadataPipelineRunner.write(
             self.config, path, settings.observer, self.observer, bundle
         )
-        from src.factories.experiments import entry_experiments_menu
-
-        experiment = entry_experiments_menu["accuracy"](settings.scoring)
+        experiment = AccuracyExperiment(settings.scoring)
         controller = EntryController(self.observer)
         for observed in controller.run_entries(
             chain([first], entries), experiment, bundle, self.model_runner
@@ -1361,8 +1360,6 @@ class PipelineCLI:
                 f"Loaded {bundle.checkpoint_path} on {bundle.device} as {bundle.dtype}; {outcome}"
             )
         if "experiment_accuracy" in modules:
-            from src.factories.model_runners import model_runner_menu
-
             execution = config.experiments.accuracy.execution
             if execution is None or config.model_loading is None:
                 raise ValueError(
@@ -1372,7 +1369,7 @@ class PipelineCLI:
                 config.model_loading.device, execution.observer
             )
             AccuracyPipelineRunner(
-                config, runner, model_runner_menu["likelihood"], observer
+                config, runner, LikelihoodModelRunner(), observer
             ).run(bundle)
         if "experiment_perplexity" in modules:
             execution_ppl = config.experiments.perplexity.execution
