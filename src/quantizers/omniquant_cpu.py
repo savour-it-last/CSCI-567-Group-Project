@@ -140,11 +140,11 @@ class OmniQuantCPUQuantizer(BaseCPUQuantizer):
         torch = import_module("torch")
         model, tokenizer = cast(Any, bundle.model), cast(Any, bundle.tokenizer)
         if (
-            model.config.model_type != "llama"
+            model.config.model_type not in {"llama", "qwen2"}
             or model.config._attn_implementation != "eager"
         ):
             raise ValueError(
-                "OmniQuant CPU currently supports SmolLM/Llama with eager attention"
+                "OmniQuant CPU supports SmolLM/Llama and Qwen2 with eager attention"
             )
         if len(texts) % self.settings.batch_size:
             raise ValueError("Calibration count must be divisible by batch_size")

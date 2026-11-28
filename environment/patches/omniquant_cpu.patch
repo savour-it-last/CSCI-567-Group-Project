@@ -20,18 +20,24 @@
      ) -> Tuple[torch.Tensor, Optional[torch.Tensor], Optional[Tuple[torch.Tensor]]]:
          bsz, q_len, _ = hidden_states.size()
 
-@@ -121,7 +127,9 @@
+@@ -121,7 +127,15 @@
          kv_seq_len = key_states.shape[-2]
          if past_key_value is not None:
              kv_seq_len += past_key_value[0].shape[-2]
 -        cos, sin = self.rotary_emb(value_states, seq_len=kv_seq_len)
 +        if past_key_value is not None or use_cache:
 +            raise NotImplementedError("This prototype requires use_cache=False")
-+        cos, sin = self.rotary_emb(value_states, position_ids) if position_embeddings is None else position_embeddings
++        if position_embeddings is not None:
++            cos, sin = position_embeddings
++        elif self.config.model_type == "qwen2":
++            cos, sin = self.rotary_emb(value_states, seq_len=kv_seq_len)
++            cos, sin = cos[position_ids], sin[position_ids]
++        else:
++            cos, sin = self.rotary_emb(value_states, position_ids)
          query_states, key_states = apply_rotary_pos_emb(query_states, key_states, cos, sin, position_ids)
 
 
-@@ -149,6 +157,7 @@
+@@ -149,6 +163,7 @@
              )
 
          if attention_mask is not None:
@@ -39,7 +45,7 @@
              if attention_mask.size() != (bsz, 1, q_len, kv_seq_len):
                  raise ValueError(
                      f"Attention mask should be of size {(bsz, 1, q_len, kv_seq_len)}, but is {attention_mask.size()}"
-@@ -218,6 +227,8 @@
+@@ -218,6 +233,8 @@
          past_key_value: Optional[Tuple[torch.Tensor]] = None,
          output_attentions: Optional[bool] = False,
          use_cache: Optional[bool] = False,
@@ -48,7 +54,7 @@
      ) -> Tuple[torch.FloatTensor, Optional[Tuple[torch.FloatTensor, torch.FloatTensor]]]:
          """
          Args:
-@@ -245,6 +256,8 @@
+@@ -245,6 +262,8 @@
              past_key_value=past_key_value,
              output_attentions=output_attentions,
              use_cache=use_cache,

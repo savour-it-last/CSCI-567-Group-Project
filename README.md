@@ -1798,3 +1798,18 @@ observed calls, 12 native checkpoints and 24 benchmark CSV files. Independent
 saved-data calculations matched; the pinned model SHA-256 matched Hub metadata.
 The same three question IDs were used in every case. GPU-dependent composites
 remain unavailable on CPU; this run calculates the four base summaries only.
+
+### Qwen2.5-0.5B OmniQuant CPU validation
+
+`configs/qwen_omniquant_cpu_smoke.yaml` selects the pinned Qwen checkpoint, a real
+FP16 reference and OmniQuant W8A8/W4A8 production cases. The CPU patch preserves
+Qwen's biased Q/K/V projections and seven-way GQA while adapting its Transformers
+4.44.2 cached-RoPE API to the wrapper's batched position embeddings. This is a
+specified model-family adaptation, not recovered author code.
+
+Run `python -m scripts.check_qwen_cpu_math --config <config> --method omniquant`
+after source preparation to check the unquantized wrapper against a Qwen numerical
+fixture with nonzero biases. The separate pretrained production test passed fresh
+Qwen/model/dataset acquisition, native restoration, three questions/windows/forwards,
+two quantizations per width and the four base benchmark summaries. The FP16
+reference uses the same question IDs and token windows for retention calculations.
