@@ -1,8 +1,5 @@
 import argparse
-import hashlib
 import importlib.metadata
-import logging
-import subprocess
 import sys
 from importlib import import_module
 from pathlib import Path
@@ -40,12 +37,6 @@ class ReproductionSettings(BaseModel):
 class ReproductionConfig(TopLevelConfig):
     # Script-only settings: production stages continue using their existing config.
     reproduction: ReproductionSettings
-
-
-class SourceSettings(BaseModel):
-    repository: Path
-    url: str
-    revision: str
 
 
 ConfigT = TypeVar("ConfigT", bound=ReproductionConfig)
@@ -121,75 +112,6 @@ class ReproductionCLI:
             config.top_level_path,
             config.reproduction.output_path / config.run.model / f"{method}_w{bits}a8",
         )
-
-    @staticmethod
-    def source(
-        config: ReproductionConfig,
-        settings: SourceSettings,
-        patch: str,
-        *,
-        prepare: bool,
-    ) -> Path:
-        repository = PathUtils.resolve(config.top_level_path, settings.repository)
-        asset = Path(__file__).parent / "reproduction_assets" / patch
-        digest = hashlib.sha256(asset.read_bytes()).hexdigest()
-        marker = repository / ".reproduction_source.yaml"
-        expected = {"revision": settings.revision, "patch_sha256": digest}
-        if prepare:
-            if not repository.exists():
-                repository.parent.mkdir(parents=True, exist_ok=True)
-                subprocess.run(
-                    ["git", "clone", settings.url, str(repository)], check=True
-                )
-                subprocess.run(
-                    [
-                        "git",
-                        "-C",
-                        str(repository),
-                        "checkout",
-                        "--detach",
-                        settings.revision,
-                    ],
-                    check=True,
-                )
-            if not marker.exists():
-                revision = subprocess.check_output(
-                    ["git", "-C", str(repository), "rev-parse", "HEAD"], text=True
-                ).strip()
-                if revision != settings.revision:
-                    raise ValueError(
-                        "Prototype source revision differs; select a fresh source folder"
-                    )
-                # Canonicalize tracked CRLF before applying the checked-in patch.
-                for line in asset.read_text().splitlines():
-                    if line.startswith("+++ b/"):
-                        path = repository / line.removeprefix("+++ b/")
-                        path.write_text(
-                            "\n".join(
-                                line.rstrip() for line in path.read_text().splitlines()
-                            )
-                            + "\n"
-                        )
-                subprocess.run(
-                    ["git", "-C", str(repository), "apply", "--check", str(asset)],
-                    check=True,
-                )
-                subprocess.run(
-                    ["git", "-C", str(repository), "apply", str(asset)], check=True
-                )
-                marker.write_text(yaml.safe_dump(expected))
-            else:
-                logging.warning("Prototype source already prepared: %s", repository)
-        if not marker.exists() or yaml.safe_load(marker.read_text()) != expected:
-            raise ValueError(
-                "Prepare the pinned prototype source with --prepare-source first"
-            )
-        revision = subprocess.check_output(
-            ["git", "-C", str(repository), "rev-parse", "HEAD"], text=True
-        ).strip()
-        if revision != settings.revision:
-            raise ValueError("Prepared prototype source revision changed")
-        return repository
 
     @staticmethod
     def generate(

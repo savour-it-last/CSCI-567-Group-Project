@@ -3,9 +3,13 @@ import logging
 import subprocess
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import yaml
 from pydantic import BaseModel
+
+if TYPE_CHECKING:
+    from src.models.config import TopLevelConfig
 
 
 class QuantizerSourceSettings(BaseModel):
@@ -22,6 +26,26 @@ class QuantizerSourcePipeline:
         self.path = source.path if source.path.is_absolute() else root / source.path
         self.patch = Path(__file__).resolve().parents[2] / "environment/patches" / patch
         self.marker = self.path / ".cpu_quantizer_source.yaml"
+
+    @classmethod
+    def for_config(cls, config: "TopLevelConfig") -> "QuantizerSourcePipeline":
+        from src.quantizers.omniquant_cpu import (
+            OmniQuantCPUConfig,
+            OmniQuantCPUQuantizer,
+        )
+        from src.quantizers.spinquant_cpu import (
+            SpinQuantCPUConfig,
+            SpinQuantCPUQuantizer,
+        )
+
+        recipe = config.quantization
+        if isinstance(recipe, SpinQuantCPUConfig):
+            patch = SpinQuantCPUQuantizer.PATCH
+        elif isinstance(recipe, OmniQuantCPUConfig):
+            patch = OmniQuantCPUQuantizer.PATCH
+        else:
+            raise ValueError("Select a CPU quantizer recipe for source preparation")
+        return cls(recipe.settings.source, config.top_level_path, patch)
 
     def identity(self) -> dict[str, str]:
         return {

@@ -1255,6 +1255,21 @@ class PipelineCLI:
         )
         if not modules:
             parser.error("Select stages in run.modules or pass --modules")
+        if config.run.matrix is not None:
+            from src.pipelines.matrix import QuantizationMatrixPipelineRunner
+
+            # argparse has already checked every override against PipelineModule.
+            config.run.modules = cast(list[PipelineModule], modules)
+            QuantizationMatrixPipelineRunner(config).run()
+            return
+        if "prepare_quantizer" in modules:
+            from src.pipelines.quantizer_source import QuantizerSourcePipeline
+
+            if (
+                config.quantization is not None
+                and config.quantization.method != "smoothquant"
+            ):
+                QuantizerSourcePipeline.for_config(config).prepare()
         if any(
             module in modules
             for module in (

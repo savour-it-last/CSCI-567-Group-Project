@@ -1,5 +1,6 @@
 from scripts.reproduction import ReproductionCLI, ReproductionConfig
 from src.pipelines.quantization import SmoothQuantPipelineRunner
+from src.quantizers.smoothquant import SmoothQuantConfig
 
 
 class SmoothQuantReproduction:
@@ -8,7 +9,7 @@ class SmoothQuantReproduction:
     def run(self, config: ReproductionConfig, *, restore: bool) -> str:
         ReproductionCLI.validate_environment(config)
         if (
-            config.quantization is None
+            not isinstance(config.quantization, SmoothQuantConfig)
             or config.model_loading is None
             or config.experiments.quantization_cost is None
         ):

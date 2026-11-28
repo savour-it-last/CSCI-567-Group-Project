@@ -1,7 +1,7 @@
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from src.benchmarks.accuracy import AccuracyBenchmarkConfig
 from src.benchmarks.inference import InferenceBenchmarkConfig
@@ -16,6 +16,18 @@ from src.models.model_loader import ModelLoadingConfig
 from src.quantizers.omniquant_cpu import OmniQuantCPUConfig
 from src.quantizers.smoothquant import SmoothQuantConfig
 from src.quantizers.spinquant_cpu import SpinQuantCPUConfig
+
+QuantizationRecipe = SmoothQuantConfig | SpinQuantCPUConfig | OmniQuantCPUConfig
+
+
+class QuantizationCase(BaseModel):
+    variant: Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]+$")]
+    quantization: QuantizationRecipe | None
+
+
+class MatrixSettings(BaseModel):
+    output_path: Path
+    cases: Annotated[list[QuantizationCase], Field(min_length=1)]
 
 
 class PathsConfig(BaseModel):
@@ -32,6 +44,7 @@ class ModelConfig(BaseModel):
 
 PipelineModule = Literal[
     "model",
+    "prepare_quantizer",
     "load",
     "quantize",
     "datasets",
@@ -52,6 +65,7 @@ PipelineModule = Literal[
 
 class RunConfig(BaseModel):
     model: str
+    matrix: MatrixSettings | None = None
     modules: list[PipelineModule] | None = None
     datasets: list[str] | None = None
 
@@ -70,9 +84,7 @@ class BenchmarkConfig(BaseModel):
 
 
 class TopLevelConfig(BaseModel):
-    quantization: SmoothQuantConfig | SpinQuantCPUConfig | OmniQuantCPUConfig | None = (
-        None
-    )
+    quantization: QuantizationRecipe | None = None
     top_level_path: Path
     paths: PathsConfig
     run: RunConfig
