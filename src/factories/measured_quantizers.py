@@ -2,9 +2,9 @@ from src.models.base import BaseMeasuredQuantizer
 from src.models.config import TopLevelConfig
 
 
-# Populate only with real adapters that measure their actual quantizing process.
-# The original dummy quantizer is deliberately excluded from experiment execution.
 class MeasuredQuantizerFactory:
+    """Select the configured production backend for the requested method."""
+
     @staticmethod
     def create(name: str, config: TopLevelConfig) -> BaseMeasuredQuantizer:
         if config.quantization is not None and name == config.quantization.method:
