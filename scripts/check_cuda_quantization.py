@@ -11,6 +11,7 @@ from src.models.quantization import QuantizationRequest
 from src.pipeline_runner import PipelineRunner
 from src.pipelines.native_quantization import NativeQuantizationPipelineRunner
 from src.quantizers.omniquant_cuda import OmniQuantCUDAConfig, OmniQuantCUDAQuantizer
+from src.quantizers.spinquant_cuda import SpinQuantCUDAConfig, SpinQuantCUDAQuantizer
 
 
 class RecordedStep:
@@ -45,6 +46,41 @@ class CUDAQuantizationChecks(unittest.TestCase):
     def test_cuda_backend_cannot_silently_run_on_cpu(self) -> None:
         with self.assertRaisesRegex(ValueError, "device: cuda"):
             QuantizationPipelineFactory.create(self.config)
+
+    def test_spinquant_selects_compiled_cuda_patch_and_explicit_training_policy(
+        self,
+    ) -> None:
+        config = PipelineRunner.read_config(
+            Path(__file__).resolve().parents[1] / "configs/spinquant_cuda_smoke.yaml"
+        )
+        assert isinstance(config.quantization, SpinQuantCUDAConfig)
+        backend = SpinQuantCUDAQuantizer(config.quantization.settings)
+        self.assertEqual(backend.PATCH, "spinquant_cuda.patch")
+        self.assertEqual(backend.cuda_settings.lr_scheduler, "cosine")
+        self.assertEqual(backend.cuda_settings.optimization_autocast, "bfloat16")
+        assert config.model_loading is not None
+        config.model_loading.device = "cpu"
+        with self.assertRaisesRegex(ValueError, "device: cuda"):
+            QuantizationPipelineFactory.create(config)
+
+    def test_spinquant_schedule_is_wired_to_config(self) -> None:
+        config = PipelineRunner.read_config(
+            Path(__file__).resolve().parents[1] / "configs/spinquant_cuda_smoke.yaml"
+        )
+        assert isinstance(config.quantization, SpinQuantCUDAConfig)
+        backend = SpinQuantCUDAQuantizer(config.quantization.settings)
+        transformers = Mock()
+        optimizer = Mock()
+        with patch(
+            "src.quantizers.spinquant_cuda.import_module", return_value=transformers
+        ):
+            backend.learning_rate_schedule(optimizer)
+        transformers.get_scheduler.assert_called_once_with(
+            name=backend.cuda_settings.lr_scheduler,
+            optimizer=optimizer,
+            num_warmup_steps=backend.cuda_settings.warmup_steps,
+            num_training_steps=backend.settings.optimization_steps,
+        )
 
     def test_cuda_measurement_synchronizes_and_excludes_native_save(self) -> None:
         runner = object.__new__(NativeQuantizationPipelineRunner)

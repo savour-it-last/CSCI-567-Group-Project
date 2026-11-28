@@ -41,10 +41,16 @@ class QuantizerSourcePipeline:
             SpinQuantCPUConfig,
             SpinQuantCPUQuantizer,
         )
+        from src.quantizers.spinquant_cuda import (
+            SpinQuantCUDAConfig,
+            SpinQuantCUDAQuantizer,
+        )
 
         recipe = config.quantization
         if isinstance(recipe, SpinQuantCPUConfig):
             patch = SpinQuantCPUQuantizer.PATCH
+        elif isinstance(recipe, SpinQuantCUDAConfig):
+            patch = SpinQuantCUDAQuantizer.PATCH
         elif isinstance(recipe, OmniQuantCUDAConfig):
             patch = OmniQuantCUDAQuantizer.PATCH
         elif isinstance(recipe, OmniQuantCPUConfig):

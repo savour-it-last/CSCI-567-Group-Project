@@ -1907,3 +1907,21 @@ Qwen wrapper algebra on CPU and the real unavailable-CUDA guard. A new pretraine
 Qwen CPU regression also passed conversion, native save/reload, one question,
 one PPL window, inference profiling/warmup/three forwards and all four summaries.
 These checks do not validate CUDA execution, AMP numerics, GPU peaks or Docker.
+
+
+### CUDA SpinQuant implementation (node validation pending)
+
+`configs/spinquant_cuda_smoke.yaml` selects `SpinQuantCUDAQuantizer` and the
+original compiled CUDA Hadamard autograd operator. Its versioned patch keeps the
+Qwen Paley-76/bias adaptations and passes learned rotations in memory, retaining
+upstream CUDA rotation/RTN placement. Native persistence remains in the pipeline.
+Cosine/constant scheduling, warmup steps, gradient clipping and optional BF16
+autocast are explicit CUDA settings. The official rotation launch uses cosine and
+BF16; our runner is a single-GPU loop, not its distributed Trainer/FSDP launcher.
+The existing CPU constant-LR/no-autocast/no-clipping policy is unchanged.
+
+Local validation passed 147 tests, Ruff, strict mypy and pinned CUDA-patch
+application. A new pretrained Qwen CPU regression passed learning, native
+save/reload, one question/window, inference and all four summaries through the
+shared code. CUDA extension execution, BF16 training, GPU timing/memory and Docker
+remain unvalidated until the prepared NVIDIA smoke runs.

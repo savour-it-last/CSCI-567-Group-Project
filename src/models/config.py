@@ -17,9 +17,14 @@ from src.quantizers.omniquant_cpu import OmniQuantCPUConfig
 from src.quantizers.omniquant_cuda import OmniQuantCUDAConfig
 from src.quantizers.smoothquant import SmoothQuantConfig
 from src.quantizers.spinquant_cpu import SpinQuantCPUConfig
+from src.quantizers.spinquant_cuda import SpinQuantCUDAConfig
 
 QuantizationRecipe = (
-    SmoothQuantConfig | SpinQuantCPUConfig | OmniQuantCPUConfig | OmniQuantCUDAConfig
+    SmoothQuantConfig
+    | SpinQuantCPUConfig
+    | OmniQuantCPUConfig
+    | OmniQuantCUDAConfig
+    | SpinQuantCUDAConfig
 )
 
 

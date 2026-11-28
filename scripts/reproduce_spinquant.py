@@ -1,4 +1,4 @@
-"""Exercise the production CPU backend; the CUDA backend will be added separately."""
+"""Exercise the configured production SpinQuant backend."""
 
 from scripts.native_reproduction import NativeReproduction
 from scripts.reproduction import ReproductionConfig

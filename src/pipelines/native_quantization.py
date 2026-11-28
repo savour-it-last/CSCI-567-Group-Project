@@ -20,6 +20,7 @@ from src.pipelines.quantizer_source import QuantizerSourcePipeline
 from src.quantizers.omniquant_cpu import OmniQuantCPUConfig, OmniQuantCPUQuantizer
 from src.quantizers.omniquant_cuda import OmniQuantCUDAConfig, OmniQuantCUDAQuantizer
 from src.quantizers.spinquant_cpu import SpinQuantCPUConfig, SpinQuantCPUQuantizer
+from src.quantizers.spinquant_cuda import SpinQuantCUDAConfig, SpinQuantCUDAQuantizer
 from src.utils import PathUtils
 
 if TYPE_CHECKING:
@@ -30,7 +31,12 @@ class NativeQuantizationArtifact(BaseModel):
     format: Literal["cpu_quantization_accuracy_v1", "cuda_quantization_accuracy_v1"] = (
         "cpu_quantization_accuracy_v1"
     )
-    recipe: SpinQuantCPUConfig | OmniQuantCPUConfig | OmniQuantCUDAConfig
+    recipe: (
+        SpinQuantCPUConfig
+        | OmniQuantCPUConfig
+        | OmniQuantCUDAConfig
+        | SpinQuantCUDAConfig
+    )
     source_identity: dict[str, str]
     calibration: SmoothQuantCalibration
     model_source: str
@@ -48,7 +54,12 @@ class NativeQuantizationPipelineRunner(BaseMeasuredQuantizer):
         if (
             not isinstance(
                 config.quantization,
-                (SpinQuantCPUConfig, OmniQuantCPUConfig, OmniQuantCUDAConfig),
+                (
+                    SpinQuantCPUConfig,
+                    OmniQuantCPUConfig,
+                    OmniQuantCUDAConfig,
+                    SpinQuantCUDAConfig,
+                ),
             )
             or config.model_loading is None
         ):
@@ -71,6 +82,9 @@ class NativeQuantizationPipelineRunner(BaseMeasuredQuantizer):
                 self.recipe.settings
             )
             patch = SpinQuantCPUQuantizer.PATCH
+        elif isinstance(self.recipe, SpinQuantCUDAConfig):
+            self.backend = SpinQuantCUDAQuantizer(self.recipe.settings)
+            patch = SpinQuantCUDAQuantizer.PATCH
         elif isinstance(self.recipe, OmniQuantCUDAConfig):
             self.backend = OmniQuantCUDAQuantizer(self.recipe.settings)
             patch = OmniQuantCUDAQuantizer.PATCH
