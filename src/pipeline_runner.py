@@ -1275,6 +1275,28 @@ class PipelineCLI:
             runner = PipelineRunner(config, ModelDownloader(), DatasetDownloader())
             runner.run(modules)
         bundle: ModelBundle | None = None
+        if "experiment_quantization_cost" in modules:
+            from src.factories.measured_quantizers import MeasuredQuantizerFactory
+
+            cost = config.experiments.quantization_cost
+            if cost is None or config.model_loading is None:
+                raise ValueError(
+                    "Quantization cost execution and model_loading settings are required"
+                )
+            # Measure independent full-model copies before consumers load a saved
+            # quantized artifact. Keep the configured consumer path unchanged.
+            cost_config = config.model_copy(deep=True)
+            assert cost_config.model_loading is not None
+            cost_config.model_loading.quantized_path = None
+            backend = MeasuredQuantizerFactory.create(
+                cost.execution.quantizer, cost_config
+            )
+            observer = EnvironmentObserver(
+                config.model_loading.device, cost.execution.observer
+            )
+            QuantizationCostPipelineRunner(
+                cost_config, runner, QuantizationModelRunner(backend), observer
+            ).run()
         if "quantize" in modules:
             from src.pipelines.quantization import SmoothQuantPipelineRunner
 
@@ -1328,27 +1350,6 @@ class PipelineCLI:
             InferencePipelineRunner(config, runner, ForwardModelRunner(), observer).run(
                 bundle
             )
-        if "experiment_quantization_cost" in modules:
-            from src.factories.measured_quantizers import MeasuredQuantizerFactory
-
-            cost = config.experiments.quantization_cost
-            if cost is None or config.model_loading is None:
-                raise ValueError(
-                    "Quantization cost execution and model_loading settings are required"
-                )
-            if config.model_loading.quantized_path is not None:
-                raise ValueError(
-                    "Quantization cost requires a full-model baseline; set quantized_path: null"
-                )
-            backend = MeasuredQuantizerFactory.create(cost.execution.quantizer, config)
-            # Cost repetitions reload independently; release any explicitly loaded bundle.
-            bundle = None
-            observer = EnvironmentObserver(
-                config.model_loading.device, cost.execution.observer
-            )
-            QuantizationCostPipelineRunner(
-                config, runner, QuantizationModelRunner(backend), observer
-            ).run()
         if "accuracy" in modules:
             from src.factories.benchmarks import benchmark_menu
 

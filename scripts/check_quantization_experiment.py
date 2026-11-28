@@ -15,7 +15,11 @@ from src.model_runners.quantization import QuantizationModelRunner
 from src.models.base import BaseMeasuredQuantizer, ModelBundle
 from src.models.model_downloader import ModelDownloader
 from src.models.quantization import QuantizationMeasurement, QuantizationRequest
-from src.pipeline_runner import PipelineRunner, QuantizationCostPipelineRunner
+from src.pipeline_runner import (
+    PipelineCLI,
+    PipelineRunner,
+    QuantizationCostPipelineRunner,
+)
 
 
 class MeasuredQuantizerFixture(BaseMeasuredQuantizer):
@@ -106,6 +110,45 @@ class QuantizationExperimentChecks(unittest.TestCase):
     def rows(self) -> list[dict[str, str]]:
         with self.path.open(newline="") as stream:
             return list(csv.DictReader(stream))
+
+    def test_cli_measures_full_models_before_loading_selected_artifact(self) -> None:
+        # Dispatch test only. Real model execution is checked by the retained E2E run.
+        assert self.config.model_loading is not None
+        selected = Path("checkpoints/repetition_0/checkpoint")
+        self.config.model_loading.quantized_path = selected
+        calls = MagicMock()
+        with (
+            patch.object(
+                sys,
+                "argv",
+                [
+                    "pipeline",
+                    "--config",
+                    "unused.yaml",
+                    "--modules",
+                    "experiment_quantization_cost",
+                    "load",
+                ],
+            ),
+            patch.object(PipelineRunner, "read_config", return_value=self.config),
+            patch.object(PipelineRunner, "run"),
+            patch(
+                "src.factories.measured_quantizers.MeasuredQuantizerFactory.create"
+            ) as factory,
+            patch("src.pipeline_runner.QuantizationCostPipelineRunner") as cost,
+            patch("src.pipeline_runner.ModelLoadingPipelineRunner") as loader,
+            patch("src.pipeline_runner.EnvironmentObserver"),
+            patch("builtins.print"),
+        ):
+            loader.return_value.run.return_value = self.bundle
+            calls.attach_mock(cost.return_value.run, "cost")
+            calls.attach_mock(loader.return_value.run, "load")
+            PipelineCLI().run()
+            measured_config = factory.call_args.args[1]
+            self.assertIsNone(measured_config.model_loading.quantized_path)
+            self.assertIsNot(measured_config, self.config)
+            self.assertEqual([call[0] for call in calls.mock_calls], ["cost", "load"])
+        self.assertEqual(self.config.model_loading.quantized_path, selected)
 
     def test_one_repetition_then_resume_next_with_backend_measurements_and_benchmark(
         self,

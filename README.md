@@ -1723,3 +1723,21 @@ rotation learning, CUDA quantization and reload remain untested. Qwen/bigger-mod
 prototype support, full calibration and research-quality accuracy are unvalidated.
 All three paths use the upstream floating simulation approach for accuracy; these
 trials do not demonstrate packed integer execution or deployment speedups.
+
+### One-config SmoothQuant pipeline smoke
+
+`python -m src.pipeline_runner --config configs/smoothquant_smoke.yaml` runs fresh
+acquisition, two independent quantizations, three ARC-Easy questions, three
+perplexity windows, three measured forwards and the four saved-data benchmarks.
+It keeps inputs, both checkpoints, observations and summaries under the configured
+root. Explicit quantization-cost execution runs before loading the selected
+artifact; its repetitions always load separate full-model copies. The smoke uses
+CPU FP16 and short inputs; these are not paper accuracy/performance results.
+
+**Pending NVIDIA-node check:** use the shared `quantization` image, change the smoke
+config's device to `cuda:0`, select a fresh root and enable both benchmark GPU-memory
+requirements. First run `python -m scripts.check_nvidia_real --config <config>` to
+check `nvidia-smi`, a real CUDA matrix multiply and the allocator peak. Then run the
+same full pipeline command and inspect the CUDA/NVML environment and sample fields.
+The NVIDIA preflight, shared image build and real GPU pipeline still need node
+validation; the Mac CPU result does not validate those paths.
