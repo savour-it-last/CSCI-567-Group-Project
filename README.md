@@ -1813,3 +1813,19 @@ fixture with nonzero biases. The separate pretrained production test passed fres
 Qwen/model/dataset acquisition, native restoration, three questions/windows/forwards,
 two quantizations per width and the four base benchmark summaries. The FP16
 reference uses the same question IDs and token windows for retention calculations.
+
+
+### Qwen2.5-0.5B SpinQuant CPU adaptation
+
+`configs/qwen_spinquant_cpu_smoke.yaml` runs both widths through the production
+pipeline. A structural Qwen2-to-Llama decoder adapter preserves the original
+Q/K/V biases, GQA, RoPE, dimensions and complete pretrained state; the saved
+architecture records `cpu_source_model_type: qwen2`. The patch rotates V biases
+with their weights and supplies an exact Paley order-76 Hadamard matrix for
+Qwen's 4864-wide MLP. These are our explicit adaptations, not upstream support.
+
+`python -m scripts.check_qwen_cpu_math --config <config> --method spinquant`
+checks nonzero-biased Qwen logits before conversion, exact Hadamard orthogonality,
+and online versus folded rotations. The pretrained Qwen W8A8/W4A8 smoke uses
+three questions/windows/measured forwards and two independent quantizations per
+width. CPU integration results do not validate CUDA kernels or paper-scale quality.

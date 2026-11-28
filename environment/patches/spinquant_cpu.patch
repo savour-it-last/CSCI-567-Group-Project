@@ -40,7 +40,41 @@
  def llama_down_proj_groupsize(model, groupsize):
 --- a/utils/hadamard_utils.py
 +++ b/utils/hadamard_utils.py
-@@ -152,7 +152,7 @@
+@@ -13,9 +13,32 @@
+ from utils.utils import HadamardTransform
+
+
++class QwenHadamard:
++    @staticmethod
++    def matrix76():
++        # Paley type II for prime q=37: a symmetric order-38 conference matrix
++        # yields an exact +/-1 Hadamard matrix of order 76. Qwen's 4864=76*64.
++        q = 37
++        indices = torch.arange(q, dtype=torch.int64)
++        residues = ((indices[:, None] - indices[None, :]) % q)
++        squares = {(value * value) % q for value in range(1, q)}
++        core = torch.tensor([[0 if int(value) == 0 else (1 if int(value) in squares else -1)
++                              for value in row] for row in residues], dtype=torch.float64)
++        conference = torch.ones(q + 1, q + 1, dtype=torch.float64)
++        conference[0, 0] = 0
++        conference[1:, 1:] = core
++        identity = torch.eye(q + 1, dtype=torch.float64)
++        return torch.cat((torch.cat((conference + identity, conference - identity), dim=1),
++                          torch.cat((conference - identity, -conference - identity), dim=1)), dim=0).float()
++
++
+ def get_hadK(n, transpose=False):
+     hadK, K = None, None
+-    if n % 172 == 0:  # llama-2-7b up
++    if n % 76 == 0:
++        assert is_pow2(n // 76)
++        K = 76
++        hadK = QwenHadamard.matrix76().T if transpose else QwenHadamard.matrix76()
++    elif n % 172 == 0:  # llama-2-7b up
+         assert is_pow2(n // 172)
+
+         K = 172
+@@ -152,7 +175,7 @@
      dtype = W_.dtype
      dev = W_.device
      init_shape = W_.shape
@@ -49,7 +83,7 @@
 
      if had_dim == -1:
          if output:
-@@ -162,7 +162,7 @@
+@@ -162,7 +185,7 @@
              had_K, K = get_hadK(in_features)
              W_ = matmul_hadU_cuda(W_, had_K, K)
      else:
@@ -134,7 +168,17 @@
      W.weight.data = torch.matmul(W_, R1).to(device="cpu", dtype=dtype)
 
 
-@@ -124,7 +124,7 @@
+@@ -116,6 +116,9 @@
+     o_proj = layer.self_attn.o_proj
+
+     apply_exact_had_to_linear(v_proj, had_dim=head_dim, output=True, R2=R2)
++    if v_proj.bias is not None:
++        dtype = v_proj.bias.dtype
++        v_proj.bias.data = (v_proj.bias.data.double().reshape(-1, head_dim) @ R2.double()).reshape_as(v_proj.bias).to(dtype)
+     apply_exact_had_to_linear(o_proj, had_dim=head_dim, output=False, R2=R2)
+
+
+@@ -124,7 +127,7 @@
      R1 = get_orthogonal_matrix(model.config.hidden_size, args.rotate_mode)
      if args.optimized_rotation_path is not None:
          R_cpk = args.optimized_rotation_path
@@ -143,7 +187,7 @@
      config = model.config
      num_heads = config.num_attention_heads
      model_dim = config.hidden_size
-@@ -137,7 +137,7 @@
+@@ -137,7 +140,7 @@
      for idx, layer in enumerate(tqdm.tqdm(layers, unit="layer", desc="Rotating")):
          if args.optimized_rotation_path is not None:
              key = f"model.layers.{idx}.self_attn.R2"
@@ -173,3 +217,14 @@
              save_dict["w_quantizers"] = quantizers
 
          if args.save_qmodel_path:
+--- a/train_utils/quant_linear.py
++++ b/train_utils/quant_linear.py
+@@ -53,4 +53,7 @@
+             self.quantizer.find_params(weight.data)
+             weight = self.quantizer.quantize(weight).to(dtype)
+
+-        return nn.functional.linear(input, weight, self.bias)
++        bias = self.bias
++        if bias is not None and R2 is not None and not transpose:
++            bias = (bias.to(torch.float64).reshape(-1, R2.shape[0]) @ R2.to(torch.float64)).reshape_as(bias).to(weight.dtype)
++        return nn.functional.linear(input, weight, bias)

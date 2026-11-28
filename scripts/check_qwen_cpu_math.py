@@ -9,6 +9,8 @@ from src.models.config import TopLevelConfig
 from src.pipeline_runner import PipelineRunner
 from src.pipelines.quantizer_source import QuantizerSourcePipeline
 from src.quantizers.omniquant_cpu import OmniQuantCPUConfig, OmniQuantCPUQuantizer
+from src.quantizers.spinquant_cpu import SpinQuantCPUConfig, SpinQuantCPUQuantizer
+from src.quantizers.spinquant_layout import SpinQuantModelLayout
 
 
 class QwenCPUMathCheck:
@@ -53,10 +55,92 @@ class QwenCPUMathCheck:
             f"OmniQuant Qwen biased/GQA/RoPE wrapper logits PASS; max error {float((actual - expected).abs().max())}"
         )
 
+    @staticmethod
+    def spinquant(config: TopLevelConfig, torch: Any) -> None:
+        assert isinstance(config.quantization, SpinQuantCPUConfig)
+        hadamard = import_module("utils.hadamard_utils")
+        matrix = hadamard.QwenHadamard.matrix76().double()
+        torch.testing.assert_close(
+            matrix @ matrix.T, torch.eye(76, dtype=torch.float64) * 76, rtol=0, atol=0
+        )
+        assert hadamard.get_hadK(4864)[1] == 76
+        original = QwenCPUMathCheck.fixture(torch)
+        architecture = SpinQuantModelLayout.architecture(original.config)
+        model = SpinQuantModelLayout.construct(
+            architecture, torch.float32, training=False
+        )
+        model.load_state_dict(original.state_dict(), strict=True)
+        model.eval()
+        inputs = torch.tensor([[2, 3, 4, 5]])
+        with torch.inference_mode():
+            expected, actual = (
+                original(inputs, use_cache=False).logits,
+                model(inputs, use_cache=False).logits,
+            )
+        torch.testing.assert_close(actual, expected, rtol=1e-5, atol=1e-6)
+        backend = SpinQuantCPUQuantizer(config.quantization.settings)
+        args = backend.arguments(weights=False)
+        args.a_bits = 16  # Disable quantization only for this rotation-identity test.
+        training = SpinQuantModelLayout.construct(
+            architecture, torch.float32, training=True
+        )
+        training.load_state_dict(original.state_dict(), strict=True)
+        training = import_module("train_utils.main").prepare_model(args, training)
+        training.R1 = torch.nn.ParameterDict(
+            {
+                "weight": torch.nn.Parameter(
+                    hadamard.random_hadamard_matrix(
+                        architecture.hidden_size, "cpu"
+                    ).float()
+                )
+            }
+        )
+        for layer in training.model.layers:
+            layer.self_attn.R2 = torch.nn.ParameterDict(
+                {
+                    "weight": torch.nn.Parameter(
+                        hadamard.random_hadamard_matrix(
+                            architecture.hidden_size
+                            // architecture.num_attention_heads,
+                            "cpu",
+                        ).float()
+                    )
+                }
+            )
+        training.eval()
+        rotations = {
+            "R1": training.R1.weight.detach(),
+            **{
+                f"model.layers.{index}.self_attn.R2": layer.self_attn.R2.weight.detach()
+                for index, layer in enumerate(training.model.layers)
+            },
+        }
+        folded = SpinQuantModelLayout.construct(
+            architecture, torch.float32, training=False
+        )
+        folded.load_state_dict(original.state_dict(), strict=True)
+        args.rotate, args.optimized_rotation_path, args.optimized_rotations = (
+            True,
+            "in_memory",
+            rotations,
+        )
+        folded = import_module("eval_utils.main").ptq_model(args, folded).eval()
+        with torch.inference_mode():
+            expected, actual = (
+                training(inputs, use_cache=False).logits,
+                folded(inputs, use_cache=False).logits,
+            )
+        torch.testing.assert_close(actual, expected, rtol=3e-5, atol=3e-6)
+        print(
+            f"SpinQuant Qwen adapter, Paley-76 and online/folded biased rotations PASS; max error {float((actual - expected).abs().max())}"
+        )
+
     def run(self) -> None:
         parser = argparse.ArgumentParser()
         parser.add_argument("--config", type=Path, required=True)
-        parser.add_argument("--method", choices=["omniquant"], required=True)
+        parser.add_argument(
+            "--method", choices=["omniquant", "spinquant"], required=True
+        )
         arguments = parser.parse_args()
         config = PipelineRunner.read_config(arguments.config)
         if config.run.matrix is not None:
@@ -68,7 +152,10 @@ class QwenCPUMathCheck:
             )
         QuantizerSourcePipeline.for_config(config).activate()
         torch = import_module("torch")
-        self.omniquant(config, torch)
+        if arguments.method == "omniquant":
+            self.omniquant(config, torch)
+        else:
+            self.spinquant(config, torch)
 
 
 if __name__ == "__main__":

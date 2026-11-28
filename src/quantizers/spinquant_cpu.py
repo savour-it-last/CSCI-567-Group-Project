@@ -1,4 +1,3 @@
-import copy
 import random
 from dataclasses import replace
 from importlib import import_module
@@ -9,6 +8,7 @@ from pydantic import BaseModel, NonNegativeInt, PositiveFloat, PositiveInt
 from src.models.base import LoadedModel, ModelBundle
 from src.models.cpu_quantizer import BaseCPUQuantizer, CPUQuantizationResult
 from src.pipelines.quantizer_source import QuantizerSourceSettings
+from src.quantizers.spinquant_layout import SpinQuantModelLayout
 
 
 class SpinQuantCPUSettings(BaseModel):
@@ -96,11 +96,8 @@ class SpinQuantCPUQuantizer(BaseCPUQuantizer):
         return args
 
     def construct(self, architecture: Any, dtype: Any) -> Any:
-        model = (
-            import_module("eval_utils.modeling_llama")
-            .LlamaForCausalLM(architecture)
-            .to(dtype=dtype)
-        )
+        architecture = SpinQuantModelLayout.architecture(architecture)
+        model = SpinQuantModelLayout.construct(architecture, dtype, training=False)
         return self.wrap(model)
 
     def wrap(self, model: Any) -> Any:
@@ -121,17 +118,9 @@ class SpinQuantCPUQuantizer(BaseCPUQuantizer):
             raise ValueError("SpinQuant CPU implementation requires device: cpu")
         torch = import_module("torch")
         original = cast(Any, bundle.model)
-        if original.config.model_type != "llama":
-            raise ValueError("SpinQuant CPU currently supports SmolLM/Llama")
-        config = copy.deepcopy(original.config)
-        config.tie_word_embeddings = False
-        config.use_cache = False
+        config = SpinQuantModelLayout.architecture(original.config)
         dtype = next(original.parameters()).dtype
-        training = (
-            import_module("train_utils.modeling_llama_quant")
-            .LlamaForCausalLM(config)
-            .to(dtype=dtype)
-        )
+        training = SpinQuantModelLayout.construct(config, dtype, training=True)
         training.load_state_dict(original.state_dict(), strict=True)
         args = self.arguments(weights=False)
         training = import_module("train_utils.main").prepare_model(args, training)
@@ -214,11 +203,7 @@ class SpinQuantCPUQuantizer(BaseCPUQuantizer):
             },
         }
         del training, optimizer, parameters, initial, loss
-        model = (
-            import_module("eval_utils.modeling_llama")
-            .LlamaForCausalLM(config)
-            .to(dtype=dtype)
-        )
+        model = SpinQuantModelLayout.construct(config, dtype, training=False)
         # Load the complete HF state, including a cloned tied lm_head. Loading an
         # untied config directly from safetensors would leave that head random.
         model.load_state_dict(original.state_dict(), strict=True)
