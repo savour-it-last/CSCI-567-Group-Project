@@ -17,7 +17,7 @@ class QuantizerSourcePreparation:
     @staticmethod
     def prepare(config: TopLevelConfig) -> None:
         QuantizerSourcePipeline.for_config(config).prepare()
-        print("Pinned CPU quantizer source prepared; no model or dataset downloaded")
+        print("Pinned quantizer source prepared; no model or dataset downloaded")
 
 
 if __name__ == "__main__":

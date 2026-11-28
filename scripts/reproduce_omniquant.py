@@ -1,6 +1,6 @@
 """Minimal wrapper over the production OmniQuant CPU backend."""
 
-from scripts.cpu_reproduction import CPUReproduction
+from scripts.native_reproduction import NativeReproduction
 from scripts.reproduction import ReproductionConfig
 
 
@@ -10,7 +10,7 @@ class OmniQuantReproductionConfig(ReproductionConfig):
 
 class OmniQuantReproduction:
     def main(self) -> None:
-        CPUReproduction.main("omniquant")
+        NativeReproduction.main("omniquant")
 
 
 if __name__ == "__main__":

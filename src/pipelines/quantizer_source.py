@@ -33,6 +33,10 @@ class QuantizerSourcePipeline:
             OmniQuantCPUConfig,
             OmniQuantCPUQuantizer,
         )
+        from src.quantizers.omniquant_cuda import (
+            OmniQuantCUDAConfig,
+            OmniQuantCUDAQuantizer,
+        )
         from src.quantizers.spinquant_cpu import (
             SpinQuantCPUConfig,
             SpinQuantCPUQuantizer,
@@ -41,10 +45,12 @@ class QuantizerSourcePipeline:
         recipe = config.quantization
         if isinstance(recipe, SpinQuantCPUConfig):
             patch = SpinQuantCPUQuantizer.PATCH
+        elif isinstance(recipe, OmniQuantCUDAConfig):
+            patch = OmniQuantCUDAQuantizer.PATCH
         elif isinstance(recipe, OmniQuantCPUConfig):
             patch = OmniQuantCPUQuantizer.PATCH
         else:
-            raise ValueError("Select a CPU quantizer recipe for source preparation")
+            raise ValueError("Select a native quantizer recipe for source preparation")
         return cls(recipe.settings.source, config.top_level_path, patch)
 
     def identity(self) -> dict[str, str]:

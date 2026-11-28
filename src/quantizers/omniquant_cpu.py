@@ -2,62 +2,31 @@ import random
 from dataclasses import replace
 from importlib import import_module
 from types import SimpleNamespace
-from typing import Annotated, Any, Literal, cast
+from typing import Any, Literal, cast
 
-from pydantic import (
-    BaseModel,
-    Field,
-    NonNegativeFloat,
-    NonNegativeInt,
-    PositiveFloat,
-    PositiveInt,
-)
+from pydantic import BaseModel
 
 from src.models.base import ModelBundle
-from src.models.cpu_quantizer import BaseCPUQuantizer, CPUQuantizationResult
-from src.pipelines.quantizer_source import QuantizerSourceSettings
+from src.models.native_quantizer import BaseNativeQuantizer, NativeQuantizationResult
+from src.quantizers.omniquant import OmniQuantSettings
 from src.utils import ActivationScaleCollector
-
-
-class OmniQuantCPUSettings(BaseModel):
-    source: QuantizerSourceSettings
-    weight_bits: Literal[4, 8]
-    activation_bits: Literal[8]
-    weight_symmetric: Literal[False]
-    activation_symmetric: Literal[True]
-    epochs: PositiveInt
-    batch_size: PositiveInt
-    seed: NonNegativeInt
-    lwc: Literal[True]
-    let: Literal[True]
-    augmented_loss: bool
-    deactivate_amp: Literal[True]
-    probability_bits: Literal[16]
-    weight_group_size: int | None
-    weight_quantization: Literal["per_channel"]
-    activation_quantization: Literal["per_token"]
-    alpha: Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
-    let_lr: PositiveFloat
-    lwc_lr: PositiveFloat
-    weight_decay: NonNegativeFloat
-    text_separator: str
-    calibration_max_length: PositiveInt
-    add_special_tokens: bool
-    lwc_initial_value: Literal[4]
 
 
 class OmniQuantCPUConfig(BaseModel):
     method: Literal["omniquant"]
     implementation: Literal["cpu"]
-    settings: OmniQuantCPUSettings
+    settings: OmniQuantSettings
 
 
-class OmniQuantCPUQuantizer(BaseCPUQuantizer):
+class OmniQuantCPUQuantizer(BaseNativeQuantizer):
     REVISION = "feffe8ea87d80f7bb57b6e25e7cff9dc950fcc14"
     PATCH = "omniquant_cpu.patch"
+    DEVICE_TYPE = "cpu"
 
-    def __init__(self, settings: OmniQuantCPUSettings) -> None:
+    def __init__(self, settings: OmniQuantSettings) -> None:
         self.settings = settings
+        if self.DEVICE_TYPE == "cpu" and not settings.deactivate_amp:
+            raise ValueError("CPU OmniQuant requires deactivate_amp: true")
         if settings.source.revision != self.REVISION:
             raise ValueError("Unsupported OmniQuant revision")
 
@@ -134,9 +103,13 @@ class OmniQuantCPUQuantizer(BaseCPUQuantizer):
                 raise ValueError(f"Unrecognized native OmniQuant state: {key}")
         model.load_state_dict(state, strict=True)
 
-    def convert(self, bundle: ModelBundle, texts: list[str]) -> CPUQuantizationResult:
-        if bundle.device != "cpu":
-            raise ValueError("OmniQuant CPU implementation requires device: cpu")
+    def convert(
+        self, bundle: ModelBundle, texts: list[str]
+    ) -> NativeQuantizationResult:
+        if bundle.device.split(":")[0] != self.DEVICE_TYPE:
+            raise ValueError(
+                f"OmniQuant implementation requires device: {self.DEVICE_TYPE}"
+            )
         torch = import_module("torch")
         model, tokenizer = cast(Any, bundle.model), cast(Any, bundle.tokenizer)
         if (
@@ -154,7 +127,7 @@ class OmniQuantCPUQuantizer(BaseCPUQuantizer):
             self.settings.text_separator.join(texts),
             return_tensors="pt",
             add_special_tokens=self.settings.add_special_tokens,
-        ).input_ids
+        ).input_ids.to(bundle.device)
         length = self.settings.calibration_max_length
         if tokens.shape[1] < length:
             raise ValueError("Calibration text is shorter than the configured window")
@@ -182,7 +155,7 @@ class OmniQuantCPUQuantizer(BaseCPUQuantizer):
         import logging
 
         wrapper = SimpleNamespace(
-            model=model, device="cpu", _device="cpu", seqlen=length
+            model=model, device=bundle.device, _device=bundle.device, seqlen=length
         )
         import_module("quantize.omniquant").omniquant(
             wrapper,
@@ -190,9 +163,9 @@ class OmniQuantCPUQuantizer(BaseCPUQuantizer):
             [(inputs, inputs.clone()) for inputs in batches],
             scales,
             None,
-            logging.getLogger("omniquant-cpu"),
+            logging.getLogger(f"omniquant-{self.DEVICE_TYPE}"),
         )
-        model.eval()
+        model.to(bundle.device).eval()
         quant_linear = import_module("quantize.int_linear").QuantLinear
         operators = [
             (name, layer)
@@ -210,7 +183,7 @@ class OmniQuantCPUQuantizer(BaseCPUQuantizer):
         )
         if not updated:
             raise AssertionError("No OmniQuant clipping parameter changed")
-        return CPUQuantizationResult(
+        return NativeQuantizationResult(
             replace(bundle, model=model),
             {"updated_lwc_tensors": updated},
             tuple(name for name, _ in operators),

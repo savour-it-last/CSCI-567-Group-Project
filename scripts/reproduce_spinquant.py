@@ -1,6 +1,6 @@
 """Exercise the production CPU backend; the CUDA backend will be added separately."""
 
-from scripts.cpu_reproduction import CPUReproduction
+from scripts.native_reproduction import NativeReproduction
 from scripts.reproduction import ReproductionConfig
 
 
@@ -10,7 +10,7 @@ class SpinQuantReproductionConfig(ReproductionConfig):
 
 class SpinQuantReproduction:
     def main(self) -> None:
-        CPUReproduction.main("spinquant")
+        NativeReproduction.main("spinquant")
 
 
 if __name__ == "__main__":

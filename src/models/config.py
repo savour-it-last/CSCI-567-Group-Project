@@ -14,10 +14,13 @@ from src.datasets.datasets import DatasetConfig
 from src.experiments.experiments import ExperimentsConfig
 from src.models.model_loader import ModelLoadingConfig
 from src.quantizers.omniquant_cpu import OmniQuantCPUConfig
+from src.quantizers.omniquant_cuda import OmniQuantCUDAConfig
 from src.quantizers.smoothquant import SmoothQuantConfig
 from src.quantizers.spinquant_cpu import SpinQuantCPUConfig
 
-QuantizationRecipe = SmoothQuantConfig | SpinQuantCPUConfig | OmniQuantCPUConfig
+QuantizationRecipe = (
+    SmoothQuantConfig | SpinQuantCPUConfig | OmniQuantCPUConfig | OmniQuantCUDAConfig
+)
 
 
 class QuantizationCase(BaseModel):

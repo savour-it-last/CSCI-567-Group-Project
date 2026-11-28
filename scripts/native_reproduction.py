@@ -14,14 +14,14 @@ from src.pipeline_runner import (
 from src.utils import PathUtils
 
 
-class CPUReproduction:
+class NativeReproduction:
     @staticmethod
     def run(config: ReproductionConfig, method: str, *, restore: bool) -> str:
         ReproductionCLI.validate_environment(config)
         recipe, loading = config.quantization, config.model_loading
         cost = config.experiments.quantization_cost
         if recipe is None or recipe.method != method or loading is None or cost is None:
-            raise ValueError(f"Configure the {method} CPU production recipe")
+            raise ValueError(f"Configure the {method} production recipe")
         if loading.quantized_path is None:
             raise ValueError("Configure model_loading.quantized_path")
         artifact = PathUtils.resolve(config.top_level_path, loading.quantized_path)
@@ -52,4 +52,4 @@ class CPUReproduction:
         if prepare:
             QuantizerSourcePreparation.prepare(config)
             return
-        print(CPUReproduction.run(config, method, restore=restore))
+        print(NativeReproduction.run(config, method, restore=restore))

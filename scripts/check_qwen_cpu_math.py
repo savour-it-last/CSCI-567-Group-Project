@@ -9,6 +9,7 @@ from src.models.config import TopLevelConfig
 from src.pipeline_runner import PipelineRunner
 from src.pipelines.quantizer_source import QuantizerSourcePipeline
 from src.quantizers.omniquant_cpu import OmniQuantCPUConfig, OmniQuantCPUQuantizer
+from src.quantizers.omniquant_cuda import OmniQuantCUDAConfig, OmniQuantCUDAQuantizer
 from src.quantizers.spinquant_cpu import SpinQuantCPUConfig, SpinQuantCPUQuantizer
 from src.quantizers.spinquant_layout import SpinQuantModelLayout
 
@@ -39,12 +40,19 @@ class QwenCPUMathCheck:
 
     @staticmethod
     def omniquant(config: TopLevelConfig, torch: Any) -> None:
-        assert isinstance(config.quantization, OmniQuantCPUConfig)
+        assert isinstance(
+            config.quantization, (OmniQuantCPUConfig, OmniQuantCUDAConfig)
+        )
         model = QwenCPUMathCheck.fixture(torch)
         inputs = torch.tensor([[2, 3, 4, 5]])
         with torch.inference_mode():
             expected = model(inputs, use_cache=False).logits
-        args = OmniQuantCPUQuantizer(config.quantization.settings).arguments(3)
+        backend = (
+            OmniQuantCUDAQuantizer(config.quantization.settings)
+            if isinstance(config.quantization, OmniQuantCUDAConfig)
+            else OmniQuantCPUQuantizer(config.quantization.settings)
+        )
+        args = backend.arguments(3)
         model.model.layers[0] = import_module(
             "models.int_llama_layer"
         ).QuantLlamaDecoderLayer(model.config, model.model.layers[0], args)

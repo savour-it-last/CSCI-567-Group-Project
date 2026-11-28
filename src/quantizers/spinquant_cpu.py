@@ -6,7 +6,7 @@ from typing import Any, Literal, cast
 from pydantic import BaseModel, NonNegativeInt, PositiveFloat, PositiveInt
 
 from src.models.base import LoadedModel, ModelBundle
-from src.models.cpu_quantizer import BaseCPUQuantizer, CPUQuantizationResult
+from src.models.native_quantizer import BaseNativeQuantizer, NativeQuantizationResult
 from src.pipelines.quantizer_source import QuantizerSourceSettings
 from src.quantizers.spinquant_layout import SpinQuantModelLayout
 
@@ -38,7 +38,7 @@ class SpinQuantCPUConfig(BaseModel):
     settings: SpinQuantCPUSettings
 
 
-class SpinQuantCPUQuantizer(BaseCPUQuantizer):
+class SpinQuantCPUQuantizer(BaseNativeQuantizer):
     REVISION = "8f47aa3f00e8662caf1a484153920a07e5281c3a"
     PATCH = "spinquant_cpu.patch"
 
@@ -113,7 +113,9 @@ class SpinQuantCPUQuantizer(BaseCPUQuantizer):
                 layer.fp32_had = self.settings.ptq_overrides.get("fp32_had", False)
         return model
 
-    def convert(self, bundle: ModelBundle, texts: list[str]) -> CPUQuantizationResult:
+    def convert(
+        self, bundle: ModelBundle, texts: list[str]
+    ) -> NativeQuantizationResult:
         if bundle.device != "cpu":
             raise ValueError("SpinQuant CPU implementation requires device: cpu")
         torch = import_module("torch")
@@ -220,7 +222,7 @@ class SpinQuantCPUQuantizer(BaseCPUQuantizer):
             .items()
             if name.startswith("model.layers.")
         )
-        return CPUQuantizationResult(
+        return NativeQuantizationResult(
             replace(bundle, model=cast(LoadedModel, model)),
             {
                 "rotations": rotations,

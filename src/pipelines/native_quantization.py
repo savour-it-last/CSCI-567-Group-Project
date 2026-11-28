@@ -12,12 +12,13 @@ import yaml
 from pydantic import BaseModel, PositiveInt
 
 from src.models.base import BaseMeasuredQuantizer, LoadedModel, ModelBundle
-from src.models.cpu_quantizer import BaseCPUQuantizer, CPUQuantizationResult
 from src.models.model_loader import HuggingFaceModelLoader
+from src.models.native_quantizer import BaseNativeQuantizer, NativeQuantizationResult
 from src.models.quantization import QuantizationMeasurement, QuantizationRequest
 from src.pipelines.quantization import SmoothQuantCalibration
 from src.pipelines.quantizer_source import QuantizerSourcePipeline
 from src.quantizers.omniquant_cpu import OmniQuantCPUConfig, OmniQuantCPUQuantizer
+from src.quantizers.omniquant_cuda import OmniQuantCUDAConfig, OmniQuantCUDAQuantizer
 from src.quantizers.spinquant_cpu import SpinQuantCPUConfig, SpinQuantCPUQuantizer
 from src.utils import PathUtils
 
@@ -25,9 +26,11 @@ if TYPE_CHECKING:
     from src.models.config import TopLevelConfig
 
 
-class CPUQuantizationArtifact(BaseModel):
-    format: Literal["cpu_quantization_accuracy_v1"] = "cpu_quantization_accuracy_v1"
-    recipe: SpinQuantCPUConfig | OmniQuantCPUConfig
+class NativeQuantizationArtifact(BaseModel):
+    format: Literal["cpu_quantization_accuracy_v1", "cuda_quantization_accuracy_v1"] = (
+        "cpu_quantization_accuracy_v1"
+    )
+    recipe: SpinQuantCPUConfig | OmniQuantCPUConfig | OmniQuantCUDAConfig
     source_identity: dict[str, str]
     calibration: SmoothQuantCalibration
     model_source: str
@@ -38,29 +41,39 @@ class CPUQuantizationArtifact(BaseModel):
     transformers_version: str
 
 
-class CPUQuantizationPipelineRunner(BaseMeasuredQuantizer):
-    """Production file boundary shared by CPU quantizers; algorithms perform no I/O."""
+class NativeQuantizationPipelineRunner(BaseMeasuredQuantizer):
+    """Production file boundary shared by native quantizers; algorithms perform no I/O."""
 
     def __init__(self, config: TopLevelConfig) -> None:
         if (
             not isinstance(
-                config.quantization, (SpinQuantCPUConfig, OmniQuantCPUConfig)
+                config.quantization,
+                (SpinQuantCPUConfig, OmniQuantCPUConfig, OmniQuantCUDAConfig),
             )
             or config.model_loading is None
         ):
-            raise ValueError("A CPU quantizer recipe and model_loading are required")
+            raise ValueError("A native quantizer recipe and model_loading are required")
         self.config, self.recipe, self.loading = (
             config,
             config.quantization,
             config.model_loading,
         )
-        if self.loading.device != "cpu":
+        if self.loading.device.split(":")[0] != self.recipe.implementation:
             raise ValueError(
-                "Selected CPU implementation requires model_loading.device: cpu"
+                f"Selected implementation requires model_loading.device: {self.recipe.implementation}"
+            )
+        if self.recipe.implementation == "cuda":
+            HuggingFaceModelLoader._validate_device(
+                import_module("torch"), self.loading.device
             )
         if isinstance(self.recipe, SpinQuantCPUConfig):
-            self.backend: BaseCPUQuantizer = SpinQuantCPUQuantizer(self.recipe.settings)
+            self.backend: BaseNativeQuantizer = SpinQuantCPUQuantizer(
+                self.recipe.settings
+            )
             patch = SpinQuantCPUQuantizer.PATCH
+        elif isinstance(self.recipe, OmniQuantCUDAConfig):
+            self.backend = OmniQuantCUDAQuantizer(self.recipe.settings)
+            patch = OmniQuantCUDAQuantizer.PATCH
         else:
             self.backend = OmniQuantCPUQuantizer(self.recipe.settings)
             patch = OmniQuantCPUQuantizer.PATCH
@@ -91,13 +104,18 @@ class CPUQuantizationPipelineRunner(BaseMeasuredQuantizer):
     def source_identity(self) -> dict[str, str]:
         return self.source.identity()
 
-    def save(self, result: CPUQuantizationResult, path: Path, parameters: int) -> None:
+    def save(
+        self, result: NativeQuantizationResult, path: Path, parameters: int
+    ) -> None:
         if path.exists():
             raise FileExistsError(path)
         model = cast(Any, result.bundle.model)
         selected = self.config.models[self.config.run.model]
         torch = import_module("torch")
-        manifest = CPUQuantizationArtifact(
+        manifest = NativeQuantizationArtifact(
+            format="cuda_quantization_accuracy_v1"
+            if self.recipe.implementation == "cuda"
+            else "cpu_quantization_accuracy_v1",
             recipe=self.recipe,
             source_identity=self.source_identity(),
             calibration=self.calibration,
@@ -128,7 +146,7 @@ class CPUQuantizationPipelineRunner(BaseMeasuredQuantizer):
             os.replace(staging, path)
 
     def load(self, path: Path) -> ModelBundle:
-        manifest = CPUQuantizationArtifact(
+        manifest = NativeQuantizationArtifact(
             **yaml.safe_load((path / "artifact.yaml").read_text())
         )
         selected = self.config.models[self.config.run.model]
@@ -140,7 +158,7 @@ class CPUQuantizationPipelineRunner(BaseMeasuredQuantizer):
             or manifest.model_revision != selected.revision
         ):
             raise ValueError(
-                "Saved CPU quantization recipe/source differs from the config"
+                "Saved native quantization recipe/source differs from the config"
             )
         torch = import_module("torch")
         architecture = import_module("transformers").AutoConfig.from_pretrained(
@@ -148,15 +166,17 @@ class CPUQuantizationPipelineRunner(BaseMeasuredQuantizer):
         )
         architecture._attn_implementation = self.loading.attention_implementation
         model = self.backend.construct(architecture, getattr(torch, self.loading.dtype))
-        saved = torch.load(path / "model.pt", map_location="cpu", weights_only=True)
+        saved = torch.load(
+            path / "model.pt", map_location=self.loading.device, weights_only=True
+        )
         self.backend.restore_state(model, saved["model"])
-        model.eval()
+        model.to(self.loading.device).eval()
         return ModelBundle(
             model=cast(LoadedModel, model),
             tokenizer=HuggingFaceModelLoader.load_tokenizer(path, self.loading),
             checkpoint_path=path,
             tokenizer_path=path,
-            device="cpu",
+            device=self.loading.device,
             dtype=self.loading.dtype,
             parameter_count=manifest.parameter_count,
         )
@@ -169,18 +189,30 @@ class CPUQuantizationPipelineRunner(BaseMeasuredQuantizer):
         if len(request.calibration_texts) != self.calibration.samples:
             raise ValueError("Calibration sample count differs from config")
         parameters = sum(parameter.numel() for parameter in model.model.parameters())
+        torch = import_module("torch")
+        device = torch.device(model.device)
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
+            torch.cuda.reset_peak_memory_stats(device)
         started = perf_counter()
         result = self.backend.convert(model, request.calibration_texts)
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
         elapsed = perf_counter() - started
+        peak = (
+            int(torch.cuda.max_memory_allocated(device))
+            if device.type == "cuda"
+            else None
+        )
         # Native serialization is outside quantization timing, as for SmoothQuant.
         self.save(result, request.artifact_path, parameters)
         return QuantizationMeasurement(
             artifact_path=request.artifact_path,
             elapsed_seconds=elapsed,
-            peak_gpu_memory_bytes=None,
+            peak_gpu_memory_bytes=peak,
             measurement_scope="in_process",
             measurement_process_id=os.getpid(),
-            measurement_device="cpu",
+            measurement_device=model.device,
             measurement_torch_version=str(import_module("torch").__version__),
         )
 
@@ -210,7 +242,7 @@ class CPUQuantizationPipelineRunner(BaseMeasuredQuantizer):
             self.config,
             datasets,
             QuantizationModelRunner(self),
-            EnvironmentObserver("cpu", cost.execution.observer),
+            EnvironmentObserver(self.loading.device, cost.execution.observer),
         ).run(artifact_path=path)
         if not path.exists():
             raise FileNotFoundError(path)

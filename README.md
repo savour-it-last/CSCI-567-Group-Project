@@ -1882,3 +1882,28 @@ allocator/process state, misses within-call peaks, and is not comparable to GPU
 allocator memory or the paper's reported composites. This diagnostic config pools
 both widths for cost normalization explicitly; select a separate fixed-width
 method cohort for each scientific comparison.
+
+
+### CUDA OmniQuant implementation (node validation pending)
+
+`configs/omniquant_cuda_smoke.yaml` selects a separate
+`OmniQuantCUDAQuantizer` through the same factory. It reuses the tested learned
+clipping/equivalence algorithm; `omniquant_cuda.patch` restores CUDA autocast and
+grad scaling, retains the Qwen/GQA fixes and disables upstream persistence.
+`deactivate_amp` is explicit. Native conversion results and file handling now use
+device-neutral names under `models/native_quantizer.py` and
+`pipelines/native_quantization.py`; CPU artifact format/recipes remain readable.
+CUDA artifacts record a distinct format and implementation, so they cannot be
+silently mistaken for CPU artifacts.
+
+The pipeline synchronizes before/after CUDA calibration and conversion, resets
+and reads the actual allocator peak, then saves outside that timing interval.
+Loading uses the configured device. A missing/mismatched device raises with no
+fallback. The existing reproduction driver calls this backend when its YAML
+selects CUDA. All methods use the shared `quantization` Docker target.
+
+Local validation passed 145 tests, Ruff, strict mypy, pinned CUDA-patch application,
+Qwen wrapper algebra on CPU and the real unavailable-CUDA guard. A new pretrained
+Qwen CPU regression also passed conversion, native save/reload, one question,
+one PPL window, inference profiling/warmup/three forwards and all four summaries.
+These checks do not validate CUDA execution, AMP numerics, GPU peaks or Docker.

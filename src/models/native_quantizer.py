@@ -6,18 +6,18 @@ from src.models.base import ModelBundle
 
 
 @dataclass(frozen=True)
-class CPUQuantizationResult:
+class NativeQuantizationResult:
     bundle: ModelBundle
     # Tensor dictionaries vary with layer names; they are native checkpoint state.
     learned_state: dict[str, Any]
     converted_layers: tuple[str, ...]
 
 
-class BaseCPUQuantizer(ABC):
+class BaseNativeQuantizer(ABC):
     @abstractmethod
     def convert(
         self, bundle: ModelBundle, texts: list[str]
-    ) -> CPUQuantizationResult: ...
+    ) -> NativeQuantizationResult: ...
 
     @abstractmethod
     def construct(self, architecture: Any, dtype: Any) -> Any: ...
