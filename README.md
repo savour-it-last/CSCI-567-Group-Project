@@ -1670,3 +1670,17 @@ W4A8 CPU FP16 quantize/save/restore/accuracy/perplexity/inference/continuation/
 benchmark checks with small calibration inputs. Full 512-sample calibration,
 CUDA and Docker execution remain untested. OmniQuant and SpinQuant are next,
 each in its own tested commit; they are not yet claimed implemented.
+
+### Standalone SmoothQuant reproduction
+
+Run `python -m scripts.reproduce_smoothquant --config configs/acquisition.yaml`
+to acquire the selected model/calibration input, call the production SmoothQuant
+module, save its native checkpoint and generate the configured prompt. The
+`reproduction` section provides separate small trial limits, output path and exact
+runtime checks; production research limits stay unchanged. Use `--restore` to
+require an existing checkpoint without recalibration.
+
+Real pinned SmolLM-135M CPU FP16 W8A8/W4A8 generation and fresh-process offline
+reloads passed. This is floating quantization-error evaluation. CUDA execution
+and Docker builds remain untested. OmniQuant/SpinQuant prototypes follow in their
+own commits; neither is registered as a production backend here.

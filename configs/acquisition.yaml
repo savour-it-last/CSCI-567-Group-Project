@@ -649,3 +649,24 @@ benchmarks:
       # rms_all_ratios is available to test the other averaging order.
       cohort_aggregation: mean_ratios_then_rms
       score_scale: 100
+
+# Standalone SmoothQuant reproduction settings. The production pipeline ignores
+# this extra section; the driver still reads this ONE YAML.
+reproduction:
+  output_path: reproductions
+  prompt: "Artificial intelligence will"
+  max_new_tokens: 8
+  add_special_tokens: true
+  # Small real-model trial. These override research calibration limits only in
+  # the repro process; quantization.settings / experiment settings stay intact.
+  calibration_records: 1
+  calibration_max_length: 32
+  environment:
+    # Shared GPU image versions. For a local CPU diagnostic, explicitly set
+    # python to the installed patch release (e.g. 3.11.18); no automatic fallback.
+    python: "3.11.14"
+    torch: "2.9.1"
+    cuda: "13.0"
+    transformers: "4.44.2"
+    accelerate: "0.34.2"
+    datasets: "2.20.0"
