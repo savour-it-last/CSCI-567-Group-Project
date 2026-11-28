@@ -441,6 +441,9 @@ benchmarks:
       score_scale: 100
       # Changes with the baseline run name. null disables baseline comparison.
       baseline_variant: fp16
+      # Strict by default; record_null keeps an explicit undefined status when
+      # a tiny reference sample has zero accuracy. Never replace it with 0 or 1.
+      zero_baseline: error
   perplexity:
     # This is what they did: report WikiText2 perplexity for each model/variant.
     # Saved per-call loss records are OUR interface, not an author-specified schema.
@@ -518,6 +521,9 @@ benchmarks:
     params:
       # This changes if the full-precision run uses a different variant name.
       baseline_variant: fp16
+      # Strict by default; record_null keeps an explicit undefined status when
+      # a tiny reference sample has zero accuracy. Never replace it with 0 or 1.
+      zero_baseline: error
       # This is the paper's five accuracy tasks; WikiText2 PPL is not accuracy.
       # Dataset -> expected split. Keep this suite fixed across compared runs.
       # Reduce it intentionally to benchmark a subset; the output reports its size.

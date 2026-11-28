@@ -88,7 +88,9 @@ class PerformanceChecks(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         result = PerformanceResult(**rows[0])
         # Equal task weighting despite 100 vs 200 questions. Ratios are 0.5 and 1.
+        assert result.score is not None
         self.assertAlmostEqual(result.score, math.sqrt(0.625))
+        assert result.scaled_score is not None
         self.assertAlmostEqual(result.scaled_score, 100 * math.sqrt(0.625))
         self.assertEqual(result.mean_retention, 0.75)
         self.assertTrue(result.complete_suite)
@@ -105,6 +107,7 @@ class PerformanceChecks(unittest.TestCase):
         )[0]
         self.assertEqual(result.score, 0.75)
         self.assertEqual(result.scaled_score, 0.75)
+        assert result.rms_retention is not None
         self.assertAlmostEqual(result.rms_retention, math.sqrt(0.625))
         for row in records:
             if row.variant != "full_precision":
@@ -112,6 +115,7 @@ class PerformanceChecks(unittest.TestCase):
         result = PerformanceBenchmark().calculate(
             PerformanceInput(perplexity_records=[], config=config, records=records)
         )[0]
+        assert result.score is not None
         self.assertGreater(result.score, 1)  # Improvements are not clipped.
 
     def test_optional_perplexity_uses_inverse_ratio(self) -> None:
@@ -125,6 +129,7 @@ class PerformanceChecks(unittest.TestCase):
             )
         )[0]
         # Accuracy ratios 0.5, 1 plus inverse PPL 10/20, all equally weighted.
+        assert result.score is not None
         self.assertAlmostEqual(result.score, math.sqrt(0.5))
         self.assertEqual(result.dataset_count, 3)
         self.assertEqual(result.expected_dataset_count, 3)
@@ -139,6 +144,7 @@ class PerformanceChecks(unittest.TestCase):
                 perplexity_records=self.perplexity_records(),
             )
         )[0]
+        assert direct.score is not None
         self.assertAlmostEqual(direct.score, math.sqrt(1.75))
         self.assertEqual(direct.perplexity_ratio_direction, "variant_over_baseline")
 
@@ -229,13 +235,41 @@ class PerformanceChecks(unittest.TestCase):
             )
         )[0]
         self.assertEqual(six.dataset_count, 6)
+        assert six.scaled_score is not None
         self.assertAlmostEqual(six.scaled_score, 99.32, places=2)
         config.perplexity = None
         five = PerformanceBenchmark().calculate(
             PerformanceInput(config=config, records=records, perplexity_records=[])
         )[0]
+        assert five.scaled_score is not None
         self.assertAlmostEqual(five.scaled_score, 99.48, places=2)
+        assert five.scaled_score is not None
+        assert six.scaled_score is not None
         self.assertNotAlmostEqual(five.scaled_score, six.scaled_score, places=2)
+
+    def test_zero_baseline_can_be_recorded_without_inventing_a_score(self) -> None:
+        config = self.config()
+        config.params.zero_baseline = "record_null"
+        records = self.records()
+        for row in records:
+            if row.variant == "fp16":
+                row.accuracy = 0
+        result = PerformanceBenchmark().calculate(
+            PerformanceInput(
+                perplexity_records=[],
+                config=config,
+                records=records,
+            )
+        )[0]
+        self.assertEqual(result.score_status, "undefined_zero_baseline")
+        self.assertIsNone(result.score)
+        self.assertIsNone(result.scaled_score)
+        self.assertIsNone(result.mean_retention)
+        self.assertEqual(
+            set((result.undefined_datasets or "").split(";")), {"arc_easy", "piqa"}
+        )
+        self.assertEqual(result.dataset_count, 2)
+        self.assertTrue(result.complete_suite)
 
     def test_baselines_must_match_and_be_nonzero(self) -> None:
         original = self.records()

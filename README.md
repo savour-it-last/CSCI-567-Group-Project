@@ -695,7 +695,8 @@ benchmark calculators. SmoothQuant, SpinQuant CPU and OmniQuant CPU passed fresh
 SmolLM-135M end-to-end runs at W8A8 and W4A8. The one-config six-case preset is
 `configs/all_quantizers_cpu_smoke.yaml`; each case runs independently and retains
 its artifacts and CSVs. CPU checks use 2–3 records, not paper-scale data. NVIDIA,
-MPS, Docker execution, larger runs and Qwen CPU-quantizer adaptation remain pending.
+MPS, Docker execution and larger quantized runs remain pending. Qwen CPU validation
+is documented at the end of this README.
 
 ### Model Links
 
@@ -1708,7 +1709,7 @@ CUDA execution or driver-compatibility claim follows from a Mac CPU pass.
 These are floating quantization-error accuracy backends. They do not demonstrate
 packed integer execution or low-bit deployment speed/storage savings. CPU source
 adaptations and training-loop settings are explicit; full research validation and
-CPU Qwen/larger-model adaptation remain separate work.
+CPU Qwen adaptation is documented below; larger-model validation remains pending.
 
 ### One-config SmoothQuant pipeline smoke
 
@@ -1749,7 +1750,8 @@ Real pinned SmolLM-135M CPU FP16 passed the full fresh-download production flow:
 two independent quantizations, three ARC-Easy questions, three perplexity windows,
 three measured forwards and all four base benchmark summaries. All 31 rotations
 changed during both optimization runs. CUDA and MPS implementations, Docker
-execution, Qwen adaptation, full calibration and GPU memory scores remain pending.
+execution, full calibration and GPU memory scores remain pending. Qwen CPU adaptation
+and validation are documented below.
 All three methods have now passed individual and combined CPU production runs.
 The branch remains open for review; NVIDIA and full research validation are pending.
 
@@ -1829,3 +1831,29 @@ checks nonzero-biased Qwen logits before conversion, exact Hadamard orthogonalit
 and online versus folded rotations. The pretrained Qwen W8A8/W4A8 smoke uses
 three questions/windows/measured forwards and two independent quantizations per
 width. CPU integration results do not validate CUDA kernels or paper-scale quality.
+
+
+### Saved-result retention and performance scoring
+
+Run `python -m src.pipeline_runner --config configs/retention_benchmark.yaml`
+after the Qwen OmniQuant preset. Change its root and input-file lists to compare
+other saved runs. This CLI performs only CSV reads and calculations and was
+validated without Torch installed. Column mappings, baseline, task suite, scoring
+rules, ratio direction and aggregation remain in YAML.
+
+The paired CPU validation now covers SmolLM-135M and Qwen2.5-0.5B FP16 references
+and all three quantizers at both widths: 14 cases, 304 observed calls and 24 native
+quantized artifacts. Saved calculations produced 28 accuracy summaries, 14 PPL
+summaries and 24 SLMQ_perf rows. Independent arithmetic checks passed.
+These are three-record integration checks, using ARC-Easy plus WikiText2, not the
+paper's complete task suite or evidence for the accuracy-retention hypothesis.
+
+`zero_baseline: error` remains the default. For tiny diagnostic samples,
+`record_null` writes blank retention/composite values with
+`undefined_zero_baseline` status and the affected dataset names. It does not
+remove the undefined component. Six SmolLM sum-scoring composites are undefined
+because that FP16 sample scored zero; the other 18 composites are finite.
+The GPU-dependent SLMQ_infer and SLMQ_quant calculators have fixture coverage but
+await actual NVIDIA memory observations. No CPU memory is substituted for GPU
+memory. Docker, CUDA execution, full calibration and larger-model runs remain
+untested and belong to the next milestone.
