@@ -69,7 +69,7 @@ quantization:
     calibration_max_length: 32
     add_special_tokens: true
     source:
-      path: vendor/omniquant_cuda
+      path: /opt/omniquant
       url: https://github.com/OpenGVLab/OmniQuant.git
       revision: feffe8ea87d80f7bb57b6e25e7cff9dc950fcc14
 models:

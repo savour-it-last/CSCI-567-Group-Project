@@ -89,7 +89,7 @@ class ReproductionCLI:
         device = torch.device(config.model_loading.device)
         if cuda_only and device.type != "cuda":
             raise RuntimeError(
-                "SpinQuant's prototype requires a real NVIDIA CUDA device; there is no CPU/MPS fallback"
+                "This check requires a real NVIDIA CUDA device; there is no CPU/MPS fallback"
             )
         if device.type == "cuda" and (
             not torch.cuda.is_available() or torch.version.cuda != settings.cuda

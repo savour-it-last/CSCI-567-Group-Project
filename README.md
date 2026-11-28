@@ -1492,7 +1492,8 @@ All seven benchmark calculators now have local smoke scripts. Their completion
 means saved data can be analyzed. Accuracy, perplexity, inference, and boundary
 observation are now implemented separately. SmoothQuant W8A8/W4A8 accuracy evaluation is implemented;
 OmniQuant/SpinQuant CPU production integration is now complete for the tested
-SmolLM path; NVIDIA/container validation remains future work.
+SmolLM and Qwen paths. Separate CUDA backends and a Docker node suite are now
+prepared below; NVIDIA/container validation remains future work.
 
 ## Shared quantization environment
 
@@ -1708,8 +1709,8 @@ CUDA execution or driver-compatibility claim follows from a Mac CPU pass.
 
 These are floating quantization-error accuracy backends. They do not demonstrate
 packed integer execution or low-bit deployment speed/storage savings. CPU source
-adaptations and training-loop settings are explicit; full research validation and
-CPU Qwen adaptation is documented below; larger-model validation remains pending.
+adaptations and training-loop settings are explicit. CPU Qwen adaptation is
+documented below; full research and larger-model validation remain pending.
 
 ### One-config SmoothQuant pipeline smoke
 
@@ -1925,3 +1926,63 @@ application. A new pretrained Qwen CPU regression passed learning, native
 save/reload, one question/window, inference and all four summaries through the
 shared code. CUDA extension execution, BF16 training, GPU timing/memory and Docker
 remain unvalidated until the prepared NVIDIA smoke runs.
+
+
+### Prepared Docker/NVIDIA smoke suite
+
+Run on the Linux NVIDIA node from this checkout:
+
+```bash
+bash scripts/smoke_cuda.sh /absolute/writable/output_folder
+```
+
+The default single config is `configs/all_quantizers_cuda_smoke.yaml`; optionally
+pass another config as the second argument. Its `cuda_smoke.models` list selects
+SmolLM-135M and Qwen2.5-0.5B. The wrapper builds the shared `quantization` target and
+runs the real production CLI in Docker, with no package installation at runtime.
+The image also contains both pinned/patched native-quantizer source trees.
+
+The suite performs CUDA matmul plus compiled Hadamard forward/backward preflight,
+then fresh model/dataset acquisition, FP16 and all six quantized cases per model,
+three ARC questions, three PPL windows, inference profile/warmup/three forwards,
+and two independent quantizations per quantized case. Each case gets a separate
+process and a fresh-process checkpoint placement check. GPU allocator peaks are
+required. Existing per-call writers and observer sidecars remain the file boundary.
+
+Afterward, benchmark-only CLI invocations calculate paired accuracy retention,
+SLMQ_perf, actual GPU SLMQ_infer and SLMQ_quant. Cost normalization compares the
+three methods separately at each weight width. The small configured task subset
+and any zero-reference undefined scores remain explicit; these are integration
+checks, not paper-scale scientific results or packed-integer speed claims.
+
+All intermediates are retained under `<output_folder>/run/`: shared `inputs/`,
+per-model `runs/<variant>/` configs/logs/checkpoints/CSVs, `cuda_validation.json`
+for each case, `comparison_configs/`, `comparisons/` and the final
+`cuda_smoke_passed.json`. Build and suite logs are beside `run/`. A pre-existing
+run root raises; use a fresh output folder. The main production CLI still allows
+individual configured modules/cases independently.
+
+A GPU-free configuration/path check is available locally:
+
+```bash
+python -m scripts.check_cuda_pipeline_real --config configs/all_quantizers_cuda_smoke.yaml --plan
+```
+
+It explicitly reports that no GPU execution occurred. Local checks cover derived
+paths, separate width cohorts, baseline pairing, GPU/proxy guards and SDK-free
+imports. Docker is unavailable on this Mac, so image builds and all CUDA/AMP/BF16
+execution remain **untested**. Do not merge this CUDA branch as GPU-validated until
+the node suite passes. Existing CPU numerical and pretrained regressions remain
+covered separately.
+
+Environment: every CUDA case and FP16 reference uses the SAME Python 3.11.14,
+Torch 2.9.1 cu130, CUDA toolkit 13.0.2, Transformers 4.44.2, Accelerate 0.34.2 and
+Datasets 2.20.0 image. The host needs a compatible NVIDIA driver (R580 or newer
+under CUDA 13 minor-version compatibility; see the
+[NVIDIA release notes](https://docs.nvidia.com/cuda/archive/13.0.2/cuda-toolkit-release-notes/))
+and Docker GPU access via the
+[NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html).
+`setup.sh` installs Docker where supported; it does not install/replace the host
+GPU driver or configure a managed cluster's GPU runtime. Model/dataset acquisition
+needs Hub access or pre-provisioned inputs. The Mac's CPU diagnostic Python patch
+release remains 3.11.18 and is not claimed to validate the container runtime.

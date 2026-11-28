@@ -1,0 +1,654 @@
+# Full NVIDIA Docker integration smoke, NOT a paper-scale experiment.
+# User entry: bash scripts/smoke_cuda.sh /absolute/fresh/output_folder
+# This ONE config controls the production CLI runs and saved-data calculations.
+# Two model families, FP16 plus three quantizers at both widths, serially isolated.
+# Three ARC questions / WikiText windows / measured forwards; two calibrations per case.
+# Algorithm learning limits are deliberately tiny; use the research config for science.
+# Shared pinned image and eager attention stay fixed across all compared variants.
+# Sources under /opt are pinned/patched at Docker BUILD time, not installed at runtime.
+# The runner writes per-model configs under /data/run and retains all intermediates.
+# Actual GPU peaks are required. No CPU proxy values or fallback devices are accepted.
+# Tiny zero-accuracy references produce explicit undefined retention/performance scores.
+# Quantization composites are normalized separately within each configured width.
+top_level_path: /data/run
+paths:
+  datasets: inputs/datasets
+  full_models: inputs/models/full
+run:
+  model: smollm135m
+  datasets:
+  - arc_easy
+  - wikitext2
+  modules:
+  - prepare_quantizer
+  - model
+  - datasets
+  - verify
+  - experiment_quantization_cost
+  - quantize
+  - experiment_accuracy
+  - experiment_perplexity
+  - experiment_inference
+  - accuracy
+  - perplexity
+  - inference
+  - quantization_cost
+  matrix:
+    output_path: runs
+    cases:
+    - variant: fp16
+      quantization: null
+    - variant: smoothquant_w8a8
+      quantization:
+        method: smoothquant
+        settings:
+          weight_bits: 8
+          activation_bits: 8
+          weight_symmetric: true
+          activation_symmetric: true
+          weight_quantization: per_channel
+          activation_quantization: per_token
+          quantize_bmm_input: true
+          alpha: 0.5
+          calibration_max_length: 32
+          add_special_tokens: true
+    - variant: smoothquant_w4a8
+      quantization:
+        method: smoothquant
+        settings:
+          weight_bits: 4
+          activation_bits: 8
+          weight_symmetric: true
+          activation_symmetric: true
+          weight_quantization: per_channel
+          activation_quantization: per_token
+          quantize_bmm_input: true
+          alpha: 0.5
+          calibration_max_length: 32
+          add_special_tokens: true
+    - variant: spinquant_w8a8
+      quantization:
+        method: spinquant
+        implementation: cuda
+        settings:
+          weight_bits: 8
+          activation_bits: 8
+          weight_symmetric: false
+          activation_symmetric: false
+          key_bits: 16
+          value_bits: 16
+          learning_rate: 1.5
+          train_batch_size: 1
+          seed: 0
+          round_to_nearest: true
+          weight_clipping: false
+          ptq_overrides:
+            rotate_mode: hadamard
+            rotation_seed: -1
+            fp32_had: false
+            w_groupsize: -1
+            a_groupsize: -1
+            k_groupsize: -1
+            v_groupsize: -1
+            k_asym: false
+            v_asym: false
+            a_clip_ratio: 1.0
+            k_clip_ratio: 1.0
+            v_clip_ratio: 1.0
+            percdamp: 0.01
+            act_order: false
+            int8_down_proj: false
+            k_pre_rope: false
+          source:
+            path: /opt/spinquant
+            url: https://github.com/facebookresearch/SpinQuant.git
+            revision: 8f47aa3f00e8662caf1a484153920a07e5281c3a
+          optimization_steps: 2
+          calibration_max_length: 32
+          add_special_tokens: true
+          text_separator: '
+
+
+            '
+          lr_scheduler: cosine
+          warmup_steps: 0
+          max_grad_norm: 1.0
+          optimization_autocast: bfloat16
+    - variant: spinquant_w4a8
+      quantization:
+        method: spinquant
+        implementation: cuda
+        settings:
+          weight_bits: 4
+          activation_bits: 8
+          weight_symmetric: false
+          activation_symmetric: false
+          key_bits: 16
+          value_bits: 16
+          learning_rate: 1.5
+          train_batch_size: 1
+          seed: 0
+          round_to_nearest: true
+          weight_clipping: false
+          ptq_overrides:
+            rotate_mode: hadamard
+            rotation_seed: -1
+            fp32_had: false
+            w_groupsize: -1
+            a_groupsize: -1
+            k_groupsize: -1
+            v_groupsize: -1
+            k_asym: false
+            v_asym: false
+            a_clip_ratio: 1.0
+            k_clip_ratio: 1.0
+            v_clip_ratio: 1.0
+            percdamp: 0.01
+            act_order: false
+            int8_down_proj: false
+            k_pre_rope: false
+          source:
+            path: /opt/spinquant
+            url: https://github.com/facebookresearch/SpinQuant.git
+            revision: 8f47aa3f00e8662caf1a484153920a07e5281c3a
+          optimization_steps: 2
+          calibration_max_length: 32
+          add_special_tokens: true
+          text_separator: '
+
+
+            '
+          lr_scheduler: cosine
+          warmup_steps: 0
+          max_grad_norm: 1.0
+          optimization_autocast: bfloat16
+    - variant: omniquant_w8a8
+      quantization:
+        method: omniquant
+        implementation: cuda
+        settings:
+          weight_bits: 8
+          activation_bits: 8
+          weight_symmetric: false
+          activation_symmetric: true
+          epochs: 1
+          batch_size: 1
+          seed: 2
+          lwc: true
+          let: true
+          augmented_loss: false
+          deactivate_amp: false
+          probability_bits: 16
+          weight_group_size: null
+          weight_quantization: per_channel
+          activation_quantization: per_token
+          alpha: 0.5
+          let_lr: 0.005
+          lwc_lr: 0.01
+          weight_decay: 0.0
+          text_separator: '
+
+
+            '
+          lwc_initial_value: 4
+          calibration_max_length: 32
+          add_special_tokens: true
+          source:
+            path: /opt/omniquant
+            url: https://github.com/OpenGVLab/OmniQuant.git
+            revision: feffe8ea87d80f7bb57b6e25e7cff9dc950fcc14
+    - variant: omniquant_w4a8
+      quantization:
+        method: omniquant
+        implementation: cuda
+        settings:
+          weight_bits: 4
+          activation_bits: 8
+          weight_symmetric: false
+          activation_symmetric: true
+          epochs: 1
+          batch_size: 1
+          seed: 2
+          lwc: true
+          let: true
+          augmented_loss: false
+          deactivate_amp: false
+          probability_bits: 16
+          weight_group_size: null
+          weight_quantization: per_channel
+          activation_quantization: per_token
+          alpha: 0.5
+          let_lr: 0.005
+          lwc_lr: 0.01
+          weight_decay: 0.0
+          text_separator: '
+
+
+            '
+          lwc_initial_value: 4
+          calibration_max_length: 32
+          add_special_tokens: true
+          source:
+            path: /opt/omniquant
+            url: https://github.com/OpenGVLab/OmniQuant.git
+            revision: feffe8ea87d80f7bb57b6e25e7cff9dc950fcc14
+model_loading:
+  quantized_path: checkpoints/repetition_0/checkpoint
+  checkpoint_path: null
+  tokenizer_path: null
+  device: cuda:0
+  dtype: float16
+  local_files_only: true
+  trust_remote_code: false
+  low_cpu_mem_usage: true
+  use_fast_tokenizer: true
+  use_safetensors: true
+  attention_implementation: eager
+quantization: null
+models:
+  smollm135m:
+    source: HuggingFaceTB/SmolLM-135M
+    revision: 1d461723eec654e65efdc40cf49301c89c0c92f4
+    folder: smollm135m
+    allow_patterns:
+    - '*.json'
+    - model*.safetensors
+    - '*.txt'
+    - tokenizer.model
+    - README.md
+  qwen05b:
+    source: Qwen/Qwen2.5-0.5B
+    revision: 060db6499f32faf8b98477b0a26969ef7d8b9987
+    folder: qwen05b
+    allow_patterns:
+    - '*.json'
+    - model*.safetensors
+    - '*.txt'
+    - tokenizer.model
+    - README.md
+  smollm17b:
+    source: HuggingFaceTB/SmolLM-1.7B
+    revision: d7449ff7241c863f3e8accc475155f0f97afa011
+    folder: smollm17b
+    allow_patterns:
+    - '*.json'
+    - model*.safetensors
+    - '*.txt'
+    - tokenizer.model
+    - README.md
+datasets:
+  arc_easy:
+    source: allenai/ai2_arc
+    subset: ARC-Easy
+    revision: 210d026faf9955653af8916fad021475a3f00453
+    folder: arc_easy
+    data_files: null
+    trust_remote_code: false
+  wikitext2:
+    source: Salesforce/wikitext
+    subset: wikitext-2-raw-v1
+    revision: b08601e04326c79dfdd32d625aee71d232d685c3
+    folder: wikitext2
+    data_files: null
+    trust_remote_code: false
+experiments:
+  accuracy:
+    datasets:
+      arc_easy:
+        split: test
+        columns:
+          question: question
+          choices:
+          - choices.text
+          answer: answerKey
+          choice_labels: choices.label
+          entry_id: id
+          category: null
+    execution:
+      dataset: arc_easy
+      variant: omniquant_w8a8_cpu
+      protocol_id: cuda_pipeline_smoke_v1
+      output_file: experiments/accuracy.csv
+      skip_completed_calls: false
+      record_limit: 3
+      prompt_template: 'Question: {question}
+
+        Answer:'
+      context_prefix: ''
+      continuation_prefix: ' '
+      strip_choices: false
+      default_category: all
+      scoring:
+        max_input_tokens: 2048
+        overflow: left_truncate_context
+        tokenization: separate
+        add_special_tokens: false
+        log_probability_dtype: float32
+        use_cache: false
+      observer: &id001
+        synchronize_device: true
+        reset_cuda_peak_memory: true
+        sampling_interval_seconds: 0.2
+        unavailable_metrics: record_null
+        metrics:
+        - cpu_usage
+        - process_memory
+        - process_cpu_time
+        - process_threads
+        - gpu_memory
+        - gpu_utilization
+        - gpu_memory_io
+        - gpu_temperature
+        - gpu_power
+        - gpu_clock
+        metadata:
+          hardware: true
+          software: true
+          model: true
+          source: true
+          resolved_config: true
+          source_commit: null
+          package_versions: all
+          environment_variables:
+          - CUDA_VISIBLE_DEVICES
+          - TOKENIZERS_PARALLELISM
+          - OMP_NUM_THREADS
+          - MKL_NUM_THREADS
+          - CUBLAS_WORKSPACE_CONFIG
+          - PYTORCH_CUDA_ALLOC_CONF
+        files:
+          environment_file: null
+      output_columns: &id002
+        model: model
+        variant: variant
+        dataset: dataset
+        split: split
+        protocol_id: protocol_id
+        call_id: call_id
+        entry_id: entry_id
+        category: category
+        choice_index: choice_index
+        choice_count: choice_count
+        reference_choice: reference_choice
+        log_probability_sum: choice_logprob
+        scored_tokens: continuation_token_count
+        choice_characters: choice_character_count
+  perplexity:
+    dataset: wikitext2
+    split: test
+    text_column: text
+    execution:
+      variant: omniquant_w8a8_cpu
+      protocol_id: cuda_pipeline_smoke_v1
+      output_file: experiments/perplexity.csv
+      skip_completed_calls: false
+      record_limit: 3
+      window_tokens: 32
+      remainder: drop
+      text_separator: '
+
+
+        '
+      add_special_tokens: false
+      scoring:
+        max_input_tokens: 32
+        overflow: error
+        log_probability_dtype: float32
+        use_cache: false
+      observer: *id001
+      output_columns: &id003
+        model: model
+        variant: variant
+        dataset: dataset
+        split: split
+        protocol_id: protocol_id
+        call_id: call_id
+        entry_id: entry_id
+        negative_log_likelihood_sum: nll_sum
+        scored_tokens: target_token_count
+  inference:
+    dataset: wikitext2
+    split: test
+    text_column: text
+    execution:
+      variant: omniquant_w8a8_cpu
+      protocol_id: cuda_pipeline_smoke_v1
+      output_file: experiments/inference.csv
+      skip_completed_calls: false
+      record_limit: 3
+      batch_size: 1
+      sequence_length: 32
+      warmup_iterations: 1
+      measured_iterations: 3
+      input_token_offset: 0
+      text_separator: '
+
+
+        '
+      add_special_tokens: false
+      use_cache: false
+      storage_patterns:
+      - '*.safetensors'
+      - '*.pt'
+      observer: *id001
+      output_columns: &id004
+        model: model
+        variant: variant
+        dataset: dataset
+        split: split
+        protocol_id: protocol_id
+        call_id: call_id
+        entry_id: entry_id
+        session_id: session_id
+        phase: phase
+        iteration: iteration
+        batch_size: batch_size
+        sequence_length: sequence_length
+        processed_tokens: tokens
+        elapsed_seconds: latency_s
+        peak_gpu_memory_bytes: gpu_peak_bytes
+        model_storage_bytes: stored_bytes
+        model_parameters: parameter_count
+        macs: mac_count
+  quantization_cost:
+    dataset: wikitext2
+    split: train
+    text_column: text
+    execution:
+      quantizer: omniquant
+      variant: omniquant_w8a8_cpu
+      protocol_id: cuda_pipeline_smoke_v1
+      output_file: experiments/quantization_cost.csv
+      artifacts_path: checkpoints
+      artifact_name: checkpoint
+      skip_completed_calls: false
+      record_limit: 2
+      repetitions: 2
+      calibration_record_limit: 3
+      calibration_shuffle_seed: 42
+      minimum_text_characters: 128
+      drop_blank_text: true
+      observer: *id001
+      output_columns: &id005
+        model: model
+        variant: variant
+        dataset: dataset
+        split: split
+        protocol_id: protocol_id
+        call_id: call_id
+        repetition: repetition
+        elapsed_seconds: quantization_elapsed_s
+        peak_gpu_memory_bytes: quantization_peak_bytes
+benchmarks:
+  input_path: experiments
+  output_path: benchmarks
+  skip_existing_outputs: false
+  accuracy:
+    input_files:
+    - accuracy.csv
+    output_file: accuracy.csv
+    columns: *id002
+    params:
+      scoring_rules:
+      - sum
+      - per_character
+      tie_break: first
+      aggregation: micro
+      score_scale: 100
+      baseline_variant: null
+      zero_baseline: record_null
+  perplexity:
+    input_files:
+    - perplexity.csv
+    output_file: perplexity.csv
+    columns: *id003
+    params:
+      log_base: e
+      aggregation: token_weighted
+  inference:
+    input_files:
+    - inference.csv
+    output_file: inference.csv
+    columns: *id004
+    params:
+      batch_size: 1
+      sequence_length: 32
+      warmup_iterations: 1
+      measured_iterations: 3
+      require_gpu_memory: true
+      require_fixed_input: true
+      require_complete_run: true
+      throughput_aggregation: mean_iteration
+  quantization_cost:
+    input_files:
+    - quantization_cost.csv
+    output_file: quantization_cost.csv
+    columns: *id005
+    params:
+      expected_repetitions: 2
+      require_gpu_memory: true
+      require_complete_run: true
+      time_aggregation: mean
+  slmq_perf:
+    input_files:
+    - accuracy.csv
+    output_file: slmq_perf.csv
+    columns:
+      model: model
+      variant: variant
+      dataset: dataset
+      split: split
+      protocol_id: protocol_id
+      scoring_rule: scoring_rule
+      accuracy_aggregation: aggregation
+      questions: questions
+      accuracy: accuracy
+    params:
+      baseline_variant: fp16
+      zero_baseline: record_null
+      datasets:
+        arc_easy: test
+      require_complete_suite: true
+      dataset_aggregation: root_mean_square
+      score_scale: 100
+    perplexity:
+      ratio_direction: baseline_over_variant
+      input_files:
+      - perplexity.csv
+      dataset: wikitext2
+      split: test
+      columns:
+        model: model
+        variant: variant
+        dataset: dataset
+        split: split
+        protocol_id: protocol_id
+        windows: windows
+        scored_tokens: scored_tokens
+        log_base: log_base
+        aggregation: aggregation
+        perplexity: perplexity
+  slmq_infer:
+    input_files:
+    - inference.csv
+    output_file: slmq_infer.csv
+    columns:
+      model: model
+      variant: variant
+      dataset: dataset
+      split: split
+      protocol_id: protocol_id
+      batch_size: batch_size
+      sequence_length: sequence_length
+      warmup_iterations: warmup_iterations
+      measured_iterations: measured_iterations
+      processed_tokens: processed_tokens
+      throughput_aggregation: throughput_aggregation
+      complete_run: complete_run
+      memory_bytes: peak_gpu_memory_bytes
+      model_size: model_storage_bytes
+      tokens_per_second: tokens_per_second
+      macs_per_call: macs_per_call
+    params:
+      memory_measure: cuda_allocator_peak
+      baseline_variant: fp16
+      models:
+      - smollm135m
+      datasets:
+        wikitext2: test
+      require_complete_cohort: true
+      require_complete_inputs: true
+      aggregation_scope: per_model
+      cohort_aggregation: mean_ratios_then_rms
+      efficiency_measure: tokens_per_second
+      model_size_measure: storage_bytes
+      score_scale: 100
+  slmq_quant:
+    input_files:
+    - quantization_cost.csv
+    output_file: slmq_quant.csv
+    columns:
+      model: model
+      variant: variant
+      dataset: dataset
+      split: split
+      protocol_id: protocol_id
+      repetitions: repetitions
+      complete_run: complete_run
+      time_aggregation: time_aggregation
+      quantization_seconds: quantization_seconds
+      memory_bytes: peak_gpu_memory_bytes
+    params:
+      memory_measure: cuda_allocator_peak
+      models:
+      - smollm135m
+      datasets:
+        wikitext2: train
+      variants:
+      - smoothquant_w8a8
+      - omniquant_w8a8
+      - spinquant_w8a8
+      require_complete_cohort: true
+      require_complete_inputs: true
+      normalization_scope: per_model_dataset
+      aggregation_scope: per_model
+      cohort_aggregation: mean_ratios_then_rms
+      score_scale: 100
+reproduction:
+  output_path: reproductions
+  prompt: Artificial intelligence will
+  max_new_tokens: 8
+  add_special_tokens: true
+  calibration_records: 3
+  calibration_max_length: 32
+  environment:
+    python: 3.11.14
+    torch: 2.9.1
+    cuda: '13.0'
+    transformers: 4.44.2
+    accelerate: 0.34.2
+    datasets: 2.20.0
+cuda_smoke:
+  models:
+  - smollm135m
+  - qwen05b

@@ -71,7 +71,7 @@ quantization:
       int8_down_proj: false
       k_pre_rope: false
     source:
-      path: vendor/spinquant_cuda
+      path: /opt/spinquant
       url: https://github.com/facebookresearch/SpinQuant.git
       revision: 8f47aa3f00e8662caf1a484153920a07e5281c3a
     optimization_steps: 2
