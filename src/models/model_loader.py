@@ -9,6 +9,7 @@ from src.models.base import LoadedModel, LoadedTokenizer, ModelBundle
 
 
 class ModelLoadingConfig(BaseModel):
+    quantized_path: Path | None = None
     checkpoint_path: Path | None
     tokenizer_path: Path | None
     device: Annotated[str, Field(min_length=1)]

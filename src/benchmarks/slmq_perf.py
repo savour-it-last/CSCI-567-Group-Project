@@ -67,6 +67,7 @@ class PerformanceParameters(BaseModel):
     require_complete_suite: bool
     dataset_aggregation: Literal["root_mean_square", "arithmetic_mean"]
     score_scale: Annotated[FiniteFloat, Field(gt=0)]
+    zero_baseline: Literal["error", "record_null"] = "error"
 
 
 class PerformanceBenchmarkConfig(BaseModel):
@@ -106,10 +107,13 @@ class PerformanceResult(BaseModel):
     perplexity_log_base: str | None
     perplexity_aggregation: str | None
     perplexity_ratio_direction: str | None
-    mean_retention: Annotated[FiniteFloat, Field(ge=0)]
-    rms_retention: Annotated[FiniteFloat, Field(ge=0)]
-    score: Annotated[FiniteFloat, Field(ge=0)]
-    scaled_score: Annotated[FiniteFloat, Field(ge=0)]
+    mean_retention: Annotated[FiniteFloat, Field(ge=0)] | None
+    rms_retention: Annotated[FiniteFloat, Field(ge=0)] | None
+    score: Annotated[FiniteFloat, Field(ge=0)] | None
+    scaled_score: Annotated[FiniteFloat, Field(ge=0)] | None
+
+    score_status: Literal["defined", "undefined_zero_baseline"] = "defined"
+    undefined_datasets: str | None = None
 
 
 class PerformanceBenchmark(BaseBenchmark):
@@ -179,6 +183,7 @@ class PerformanceBenchmark(BaseBenchmark):
                 raise ValueError(f"Missing matching baseline: {baseline_key}")
             baseline = groups[baseline_key]
             ratios: list[float] = []
+            undefined: list[str] = []
             for dataset, row in entries.items():
                 if dataset not in baseline:
                     raise ValueError(f"Missing baseline dataset: {dataset}")
@@ -186,6 +191,9 @@ class PerformanceBenchmark(BaseBenchmark):
                 if row.questions != reference.questions:
                     raise ValueError(f"Baseline question counts differ: {dataset}")
                 if reference.accuracy == 0:
+                    if params.zero_baseline == "record_null":
+                        undefined.append(dataset)
+                        continue
                     raise ValueError(
                         f"Retention is undefined for zero baseline: {dataset}"
                     )
@@ -213,9 +221,9 @@ class PerformanceBenchmark(BaseBenchmark):
                     if data.config.perplexity.ratio_direction == "baseline_over_variant"
                     else ppl.perplexity / base_ppl.perplexity
                 )
-            mean_ratio = fmean(ratios)
+            mean_ratio = fmean(ratios) if not undefined else None
             # Equivalent to sqrt(mean(ratio**2)), without squaring overflow.
-            rms_ratio = hypot(*ratios) / sqrt(len(ratios))
+            rms_ratio = hypot(*ratios) / sqrt(len(ratios)) if not undefined else None
             score = (
                 rms_ratio
                 if params.dataset_aggregation == "root_mean_square"
@@ -226,7 +234,7 @@ class PerformanceBenchmark(BaseBenchmark):
                     **key._asdict(),
                     baseline_variant=params.baseline_variant,
                     dataset_aggregation=params.dataset_aggregation,
-                    dataset_count=len(ratios),
+                    dataset_count=len(entries) + int(ppl is not None),
                     expected_dataset_count=len(params.datasets) + int(ppl is not None),
                     complete_suite=set(entries) == set(params.datasets),
                     includes_perplexity=ppl is not None,
@@ -240,7 +248,11 @@ class PerformanceBenchmark(BaseBenchmark):
                     mean_retention=mean_ratio,
                     rms_retention=rms_ratio,
                     score=score,
-                    scaled_score=score * params.score_scale,
+                    scaled_score=score * params.score_scale
+                    if score is not None
+                    else None,
+                    score_status="undefined_zero_baseline" if undefined else "defined",
+                    undefined_datasets=";".join(undefined) if undefined else None,
                 )
             )
         if not results:

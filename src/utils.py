@@ -1,7 +1,8 @@
 from collections.abc import Iterable, Mapping
 from hashlib import sha256
+from importlib import import_module
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import yaml
 
@@ -58,3 +59,19 @@ class SignatureUtils:
         return sha256(
             yaml.safe_dump(dict(settings), sort_keys=True).encode()
         ).hexdigest()
+
+
+class ActivationScaleCollector:
+    """One bound hook per linear layer; no file I/O or retained computation graph."""
+
+    def __init__(self, name: str, scales: dict[str, Any]) -> None:
+        self.name, self.scales = name, scales
+
+    def __call__(self, module: object, inputs: tuple[Any, ...], output: object) -> None:
+        torch = import_module("torch")
+        values = inputs[0].detach().reshape(-1, inputs[0].shape[-1])
+        current = values.abs().amax(dim=0).float().cpu()
+        previous = self.scales.get(self.name)
+        self.scales[self.name] = (
+            current if previous is None else torch.maximum(previous, current)
+        )

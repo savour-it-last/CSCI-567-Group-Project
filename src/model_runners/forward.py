@@ -62,7 +62,12 @@ class ForwardModelRunner(BaseModelRunner):
             "return_dict": True,
         }
         forward = cast(Callable[..., Any], model.model)
-        parameters = sum(parameter.numel() for parameter in model.model.parameters())
+        # Fake-quantized weights are buffers; retain the full model's weight count.
+        parameters = (
+            model.parameter_count
+            if model.parameter_count is not None
+            else sum(parameter.numel() for parameter in model.model.parameters())
+        )
         self.synchronize(torch, model.device, input_data.synchronize_device)
         flops: int | None = None
         macs = input_data.macs

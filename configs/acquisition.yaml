@@ -23,6 +23,10 @@ run:
 
 # Shared by SmolLM and Qwen HF checkpoints; model architecture comes from config.json.
 model_loading:
+  # Our selection: null = full baseline; a folder = saved SmoothQuant artifact.
+  # Change this path when switching models. Existing artifact: warn and reuse.
+  # Missing artifact: quantize the full checkpoint using the recipe below.
+  quantized_path: null
   # null selects paths.full_models / models[run.model].folder under top_level_path.
   # An explicit path can instead select another FULL HF export. It is not a .pt/
   # .pth method checkpoint and does not invent a separate fine-tuning stage.
@@ -44,6 +48,26 @@ model_loading:
   # The paper does not identify the attention backend. Keep our choice explicit;
   # quantized runners may need their own architecture-specific reconstruction.
   attention_implementation: eager
+
+quantization:
+  method: smoothquant
+  # Calibration data/count/filter and observation/output settings live once in
+  # experiments.quantization_cost, for both automatic and cost-only runs.
+  settings:
+    # Paper section 4.1: symmetric W8A8 or W4A8. Select weight_bits: 4 or 8.
+    # Accuracy implementation rounds/dequantizes; no integer backend is implied.
+    weight_bits: 8
+    activation_bits: 8
+    weight_symmetric: true
+    activation_symmetric: true
+    weight_quantization: per_channel
+    activation_quantization: per_token
+    quantize_bmm_input: true
+    alpha: 0.5
+    # Upstream generate_act_scales.py default; paper does not state this length.
+    calibration_max_length: 512
+    # Explicit equivalent of the notebook tokenizer's default.
+    add_special_tokens: true
 
 models:
   # Paper: the main tables name these first two model sizes.
@@ -332,7 +356,7 @@ experiments:
       use_cache: false
       # Our storage metric: physical matched weight-file bytes, separate from
       # parameter count. Change patterns for other artifact formats.
-      storage_patterns: ["*.safetensors"]
+      storage_patterns: ["*.safetensors", "*.pt"]
       observer: *default_observer
       output_columns: &inference_result_columns
         model: model
@@ -354,15 +378,15 @@ experiments:
         model_parameters: parameter_count
         macs: mac_count
   quantization_cost:
-    # Interface milestone only: real measured method adapters are not implemented.
-    # The CLI raises for an unregistered backend; it never uses dummy costs.
+    # SmoothQuant adapter: calibration+smoothing+conversion in the actual process.
+    # Loading and native checkpoint writing are excluded from elapsed time.
     dataset: wikitext2
     split: train
     text_column: text
     execution:
       quantizer: smoothquant
       variant: smoothquant_w8a8
-      protocol_id: quantization_full_invocation_v1
+      protocol_id: smoothquant_w8a8_paper_settings_accuracy_v2
       output_file: results/quantization_cost.csv
       # Changes with model/method. A fresh subfolder is assigned per repetition.
       artifacts_path: models/quantized/smollm135m/smoothquant_w8a8
@@ -371,9 +395,12 @@ experiments:
       record_limit: 1
       # OUR explicit choice: paper does not state quantization repeat count.
       repetitions: &quantization_repetitions 1
-      # Raw nonblank text pool handed to the backend, NOT its token-window sample
-      # count or optimizer settings. Method-specific config comes with adapters.
-      calibration_record_limit: 128
+      # Upstream calibration.py defaults: 512 samples, shuffled with seed 42.
+      # The paper names WikiText2 but omits these values. Our explicit fallback.
+      calibration_record_limit: 512
+      calibration_shuffle_seed: 42
+      # WikiText2 has blank rows: exclude blanks; impose no extra length filter.
+      minimum_text_characters: 0
       drop_blank_text: true
       observer: *default_observer
       output_columns: &quantization_result_columns
@@ -414,6 +441,9 @@ benchmarks:
       score_scale: 100
       # Changes with the baseline run name. null disables baseline comparison.
       baseline_variant: fp16
+      # Strict by default; record_null keeps an explicit undefined status when
+      # a tiny reference sample has zero accuracy. Never replace it with 0 or 1.
+      zero_baseline: error
   perplexity:
     # This is what they did: report WikiText2 perplexity for each model/variant.
     # Saved per-call loss records are OUR interface, not an author-specified schema.
@@ -491,6 +521,9 @@ benchmarks:
     params:
       # This changes if the full-precision run uses a different variant name.
       baseline_variant: fp16
+      # Strict by default; record_null keeps an explicit undefined status when
+      # a tiny reference sample has zero accuracy. Never replace it with 0 or 1.
+      zero_baseline: error
       # This is the paper's five accuracy tasks; WikiText2 PPL is not accuracy.
       # Dataset -> expected split. Keep this suite fixed across compared runs.
       # Reduce it intentionally to benchmark a subset; the output reports its size.
@@ -622,3 +655,24 @@ benchmarks:
       # rms_all_ratios is available to test the other averaging order.
       cohort_aggregation: mean_ratios_then_rms
       score_scale: 100
+
+# Standalone reproduction drivers only. The production pipeline ignores these
+# extra sections. All three scripts still read this ONE YAML.
+reproduction:
+  output_path: reproductions
+  prompt: "Artificial intelligence will"
+  max_new_tokens: 8
+  add_special_tokens: true
+  # Small real-model trial. These override research calibration limits only in
+  # the repro process; quantization.settings / experiment settings stay intact.
+  calibration_records: 1
+  calibration_max_length: 32
+  environment:
+    # Shared GPU image versions. For a local CPU diagnostic, explicitly set
+    # python to the installed patch release (e.g. 3.11.18); no automatic fallback.
+    python: "3.11.14"
+    torch: "2.9.1"
+    cuda: "13.0"
+    transformers: "4.44.2"
+    accelerate: "0.34.2"
+    datasets: "2.20.0"

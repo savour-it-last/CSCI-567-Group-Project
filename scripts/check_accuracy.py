@@ -70,6 +70,25 @@ class AccuracyChecks(unittest.TestCase):
             ),
         )
 
+    def test_zero_reference_retention_can_be_saved_as_explicitly_undefined(
+        self,
+    ) -> None:
+        config = self.config()
+        config.params.scoring_rules = ["sum"]
+        config.params.zero_baseline = "record_null"
+        records = self.records()
+        for row in records:
+            row.reference_choice = (row.reference_choice + 1) % row.choice_count
+        rows = AccuracyBenchmark().calculate(
+            AccuracyInput(config=config, records=records)
+        )
+        for result in rows:
+            self.assertIsNone(result.accuracy_retention)
+            self.assertEqual(
+                result.retention_status,
+                "reference" if result.variant == "fp16" else "undefined_zero_baseline",
+            )
+
     def test_production_factory_scores_and_retention(self) -> None:
         rows = list(
             benchmark_menu["accuracy"].run(

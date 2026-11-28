@@ -1,0 +1,130 @@
+# Saved-data CLI only: no model loading, dataset acquisition or GPU execution.
+# Matches configs/qwen_omniquant_cpu_smoke.yaml; change top_level_path for your run.
+# Add other variants' raw CSV paths to BOTH input_files lists below.
+# Three records test integration only; this is not the paper's complete task suite.
+# All source CSV headers are explicit below and can be remapped in this config.
+# record_null preserves undefined scores when a tiny FP16 sample has 0 accuracy.
+# Use zero_baseline: error for strict runs. No dataset is dropped from the score.
+# SLMQ_perf uses our documented RMS reading: accuracy ratio and inverse-PPL ratio.
+# GPU-dependent SLMQ_infer / SLMQ_quant await genuine GPU measurements.
+top_level_path: ../work/qwen_omniquant_cpu_smoke
+paths:
+  datasets: inputs/datasets
+  full_models: inputs/models/full
+run:
+  model: qwen05b
+  modules:
+  - accuracy
+  - perplexity
+  - slmq_perf
+model_loading: null
+quantization: null
+models: {}
+datasets: {}
+experiments:
+  accuracy:
+    datasets: {}
+  perplexity:
+    dataset: wikitext2
+    split: test
+    text_column: text
+  inference:
+    dataset: wikitext2
+    split: test
+    text_column: text
+benchmarks:
+  input_path: runs
+  output_path: comparisons
+  skip_existing_outputs: false
+  accuracy:
+    input_files:
+    - fp16/experiments/accuracy.csv
+    - omniquant_w8a8/experiments/accuracy.csv
+    - omniquant_w4a8/experiments/accuracy.csv
+    output_file: accuracy_retention.csv
+    columns:
+      model: model
+      variant: variant
+      dataset: dataset
+      split: split
+      protocol_id: protocol_id
+      call_id: call_id
+      entry_id: entry_id
+      category: category
+      choice_index: choice_index
+      choice_count: choice_count
+      reference_choice: reference_choice
+      log_probability_sum: choice_logprob
+      scored_tokens: continuation_token_count
+      choice_characters: choice_character_count
+    params:
+      scoring_rules:
+      - sum
+      - per_character
+      tie_break: first
+      aggregation: micro
+      score_scale: 100
+      baseline_variant: fp16
+      zero_baseline: record_null
+  perplexity:
+    input_files:
+    - fp16/experiments/perplexity.csv
+    - omniquant_w8a8/experiments/perplexity.csv
+    - omniquant_w4a8/experiments/perplexity.csv
+    output_file: perplexity.csv
+    columns:
+      model: model
+      variant: variant
+      dataset: dataset
+      split: split
+      protocol_id: protocol_id
+      call_id: call_id
+      entry_id: entry_id
+      negative_log_likelihood_sum: nll_sum
+      scored_tokens: target_token_count
+    params:
+      log_base: e
+      aggregation: token_weighted
+  inference: null
+  quantization_cost: null
+  slmq_perf:
+    input_files:
+    - ../comparisons/accuracy_retention.csv
+    output_file: slmq_perf.csv
+    columns:
+      model: model
+      variant: variant
+      dataset: dataset
+      split: split
+      protocol_id: protocol_id
+      scoring_rule: scoring_rule
+      accuracy_aggregation: aggregation
+      questions: questions
+      accuracy: accuracy
+    params:
+      baseline_variant: fp16
+      datasets:
+        arc_easy: test
+      require_complete_suite: true
+      dataset_aggregation: root_mean_square
+      score_scale: 100
+      zero_baseline: record_null
+    perplexity:
+      ratio_direction: baseline_over_variant
+      input_files:
+      - ../comparisons/perplexity.csv
+      dataset: wikitext2
+      split: test
+      columns:
+        model: model
+        variant: variant
+        dataset: dataset
+        split: split
+        protocol_id: protocol_id
+        windows: windows
+        scored_tokens: scored_tokens
+        log_base: log_base
+        aggregation: aggregation
+        perplexity: perplexity
+  slmq_infer: null
+  slmq_quant: null

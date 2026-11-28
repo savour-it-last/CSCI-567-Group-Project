@@ -191,7 +191,43 @@ class ModelLoadingPipelineRunner:
         self.config = config
         self.loader = loader
 
+    @staticmethod
+    def signature(config: TopLevelConfig) -> dict[str, object]:
+        if config.model_loading is None:
+            raise ValueError("Model loading settings are required")
+        # Preserve signatures of existing full-model results from before quantization.
+        values: dict[str, object] = config.model_loading.model_dump(
+            mode="json",
+            exclude={"quantized_path"}
+            if config.model_loading.quantized_path is None
+            else set(),
+        )
+        if config.model_loading.quantized_path is not None:
+            from src.factories.quantization_pipelines import QuantizationPipelineFactory
+
+            if config.quantization is None:
+                raise ValueError("Quantized loading requires quantization settings")
+            values["quantization"] = config.quantization.model_dump(mode="json")
+            values["calibration"] = QuantizationPipelineFactory.create(
+                config
+            ).calibration.model_dump(mode="json")
+            values["quantizer_source"] = QuantizationPipelineFactory.create(
+                config
+            ).source_identity()
+        return values
+
     def paths(self) -> tuple[Path, Path]:
+        if (
+            self.config.model_loading is not None
+            and self.config.model_loading.quantized_path is not None
+        ):
+            from src.factories.quantization_pipelines import QuantizationPipelineFactory
+
+            path = QuantizationPipelineFactory.create(self.config).ensure()
+            return path, path
+        return self.full_paths()
+
+    def full_paths(self) -> tuple[Path, Path]:
         settings = self.config.model_loading
         if settings is None:
             raise ValueError("Model loading requires the model_loading config section")
@@ -217,10 +253,20 @@ class ModelLoadingPipelineRunner:
         return checkpoint, tokenizer
 
     def run(self) -> ModelBundle:
+        if (
+            self.config.model_loading is not None
+            and self.config.model_loading.quantized_path is not None
+        ):
+            from src.factories.quantization_pipelines import QuantizationPipelineFactory
+
+            return QuantizationPipelineFactory.create(self.config).run()
+        return self.load_full()
+
+    def load_full(self) -> ModelBundle:
         settings = self.config.model_loading
         if settings is None:
             raise ValueError("Model loading requires model_loading config")
-        checkpoint, tokenizer = self.paths()
+        checkpoint, tokenizer = self.full_paths()
         return self.loader.load(checkpoint, tokenizer, settings)
 
 
@@ -438,7 +484,7 @@ class AccuracyPipelineRunner:
                 "model": self.config.models[self.config.run.model].model_dump(
                     mode="json"
                 ),
-                "loading": self.config.model_loading.model_dump(mode="json"),
+                "loading": ModelLoadingPipelineRunner.signature(self.config),
                 "columns": source.columns.model_dump(
                     mode="json",
                     exclude={
@@ -537,7 +583,7 @@ class PerplexityPipelineRunner:
                 "model": self.config.models[self.config.run.model].model_dump(
                     mode="json"
                 ),
-                "loading": loading.model_dump(mode="json"),
+                "loading": ModelLoadingPipelineRunner.signature(self.config),
                 "dataset_fingerprint": fingerprint,
                 "source": source.model_dump(mode="json", exclude={"execution"}),
                 "execution": settings.model_dump(
@@ -678,7 +724,7 @@ class InferencePipelineRunner:
                 "model": self.config.models[self.config.run.model].model_dump(
                     mode="json"
                 ),
-                "loading": loading.model_dump(mode="json"),
+                "loading": ModelLoadingPipelineRunner.signature(self.config),
                 "dataset_fingerprint": fingerprint,
                 "source": source.model_dump(mode="json", exclude={"execution"}),
                 "execution": settings.model_dump(
@@ -838,13 +884,17 @@ class QuantizationCostPipelineRunner:
         self.config, self.datasets = config, datasets
         self.model_runner, self.observer = model_runner, observer
 
-    def run(self) -> None:
+    def run(self, artifact_path: Path | None = None) -> None:
         source = self.config.experiments.quantization_cost
         if source is None or self.config.model_loading is None:
             raise ValueError(
                 "Quantization cost execution and model_loading settings are required"
             )
         settings = source.execution
+        if artifact_path is not None and settings.repetitions != 1:
+            raise ValueError(
+                "Automatic artifact creation requires exactly one repetition"
+            )
         path = PathUtils.resolve(self.config.top_level_path, settings.output_file)
         if path.suffix.lower() != ".csv" or settings.artifact_name.is_absolute():
             raise ValueError(
@@ -861,9 +911,15 @@ class QuantizationCostPipelineRunner:
                 "model": self.config.models[self.config.run.model].model_dump(
                     mode="json"
                 ),
-                "loading": self.config.model_loading.model_dump(mode="json"),
+                "loading": ModelLoadingPipelineRunner.signature(self.config),
+                "quantization": self.config.quantization.model_dump(mode="json")
+                if self.config.quantization is not None
+                else None,
                 "dataset_fingerprint": fingerprint,
                 "source": source.model_dump(mode="json", exclude={"execution"}),
+                "artifact_override": str(artifact_path)
+                if artifact_path is not None
+                else None,
                 "execution": settings.model_dump(
                     mode="json",
                     exclude={
@@ -900,7 +956,12 @@ class QuantizationCostPipelineRunner:
             )
             return
         texts: list[str] = []
-        for raw in dataset:
+        calibration_rows = (
+            dataset.shuffle(seed=settings.calibration_shuffle_seed, keep_in_memory=True)
+            if settings.calibration_shuffle_seed is not None
+            else dataset
+        )
+        for raw in calibration_rows:
             if (
                 settings.calibration_record_limit is not None
                 and len(texts) >= settings.calibration_record_limit
@@ -915,6 +976,8 @@ class QuantizationCostPipelineRunner:
                 )
             if settings.drop_blank_text and not text.strip():
                 continue
+            if len(text.strip()) < settings.minimum_text_characters:
+                continue
             texts.append(text)
         if not texts:
             raise ValueError("No configured calibration text records")
@@ -928,11 +991,15 @@ class QuantizationCostPipelineRunner:
         controller = EntryController(self.observer)
         experiment = QuantizationCostExperiment()
         for repetition in pending:
-            artifact = PathUtils.resolve(
-                self.config.top_level_path,
-                settings.artifacts_path
-                / f"repetition_{repetition}"
-                / settings.artifact_name,
+            artifact = (
+                artifact_path
+                if artifact_path is not None
+                else PathUtils.resolve(
+                    self.config.top_level_path,
+                    settings.artifacts_path
+                    / f"repetition_{repetition}"
+                    / settings.artifact_name,
+                )
             )
             if artifact.exists():
                 logging.warning(
@@ -953,7 +1020,7 @@ class QuantizationCostPipelineRunner:
             # Each repetition starts from the full baseline; never requantize a mutated model.
             bundle = ModelLoadingPipelineRunner(
                 self.config, HuggingFaceModelLoader()
-            ).run()
+            ).load_full()
             path.parent.mkdir(parents=True, exist_ok=True)
             writer = GrowingCSVWriter(path, header)
             ObservationMetadataPipelineRunner.write(
@@ -1188,6 +1255,21 @@ class PipelineCLI:
         )
         if not modules:
             parser.error("Select stages in run.modules or pass --modules")
+        if config.run.matrix is not None:
+            from src.pipelines.matrix import QuantizationMatrixPipelineRunner
+
+            # argparse has already checked every override against PipelineModule.
+            config.run.modules = cast(list[PipelineModule], modules)
+            QuantizationMatrixPipelineRunner(config).run()
+            return
+        if "prepare_quantizer" in modules:
+            from src.pipelines.quantizer_source import QuantizerSourcePipeline
+
+            if (
+                config.quantization is not None
+                and config.quantization.method != "smoothquant"
+            ):
+                QuantizerSourcePipeline.for_config(config).prepare()
         if any(
             module in modules
             for module in (
@@ -1206,10 +1288,42 @@ class PipelineCLI:
             runner = PipelineRunner(config, ModelDownloader(), DatasetDownloader())
             runner.run(modules)
         bundle: ModelBundle | None = None
+        if "experiment_quantization_cost" in modules:
+            from src.factories.measured_quantizers import MeasuredQuantizerFactory
+
+            cost = config.experiments.quantization_cost
+            if cost is None or config.model_loading is None:
+                raise ValueError(
+                    "Quantization cost execution and model_loading settings are required"
+                )
+            # Measure independent full-model copies before consumers load a saved
+            # quantized artifact. Keep the configured consumer path unchanged.
+            cost_config = config.model_copy(deep=True)
+            assert cost_config.model_loading is not None
+            cost_config.model_loading.quantized_path = None
+            backend = MeasuredQuantizerFactory.create(
+                cost.execution.quantizer, cost_config
+            )
+            observer = EnvironmentObserver(
+                config.model_loading.device, cost.execution.observer
+            )
+            QuantizationCostPipelineRunner(
+                cost_config, runner, QuantizationModelRunner(backend), observer
+            ).run()
+        if "quantize" in modules:
+            from src.factories.quantization_pipelines import QuantizationPipelineFactory
+
+            QuantizationPipelineFactory.create(config).ensure()
         if "load" in modules:
             bundle = ModelLoadingPipelineRunner(config, HuggingFaceModelLoader()).run()
+            outcome = (
+                "no inference performed"
+                if config.model_loading is not None
+                and config.model_loading.quantized_path is None
+                else "quantized artifact ready; no experiment performed"
+            )
             print(
-                f"Loaded {bundle.checkpoint_path} on {bundle.device} as {bundle.dtype}; no inference performed"
+                f"Loaded {bundle.checkpoint_path} on {bundle.device} as {bundle.dtype}; {outcome}"
             )
         if "experiment_accuracy" in modules:
             from src.factories.model_runners import model_runner_menu
@@ -1249,27 +1363,6 @@ class PipelineCLI:
             InferencePipelineRunner(config, runner, ForwardModelRunner(), observer).run(
                 bundle
             )
-        if "experiment_quantization_cost" in modules:
-            from src.factories.measured_quantizers import measured_quantizer_menu
-
-            cost = config.experiments.quantization_cost
-            if cost is None or config.model_loading is None:
-                raise ValueError(
-                    "Quantization cost execution and model_loading settings are required"
-                )
-            backend = measured_quantizer_menu.get(cost.execution.quantizer)
-            if backend is None:
-                raise NotImplementedError(
-                    f"Measured quantizer {cost.execution.quantizer!r} is not implemented; no cost measurement can be produced"
-                )
-            # Cost repetitions reload independently; release any explicitly loaded bundle.
-            bundle = None
-            observer = EnvironmentObserver(
-                config.model_loading.device, cost.execution.observer
-            )
-            QuantizationCostPipelineRunner(
-                config, runner, QuantizationModelRunner(backend), observer
-            ).run()
         if "accuracy" in modules:
             from src.factories.benchmarks import benchmark_menu
 

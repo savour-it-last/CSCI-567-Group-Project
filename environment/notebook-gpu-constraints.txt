@@ -4,6 +4,8 @@ torch==2.9.1
 transformers==4.44.2
 accelerate==0.34.2
 datasets==2.20.0
-# The later GPU image must also reproduce the notebook's OmniQuant dtype
-# patches, SpinQuant loader patch, and fast-hadamard-transform source build.
-# SmoothQuant ran in the separate Colab kernel; its exact versions were not saved.
+# The common quantization Docker target starts with SmoothQuant; later method
+# commits must add OmniQuant dtype patches, the SpinQuant loader patch, and
+# fast-hadamard-transform to that SAME environment.
+# SmoothQuant's original separate Colab-kernel versions were not saved; our
+# common-stack compatibility checks do not recover that missing environment.

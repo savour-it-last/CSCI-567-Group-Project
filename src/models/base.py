@@ -48,6 +48,7 @@ class ModelBundle:
     tokenizer_path: Path
     device: str
     dtype: str
+    parameter_count: int | None = None
 
 
 EntryT = TypeVar("EntryT")
