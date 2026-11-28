@@ -14,7 +14,8 @@ from pydantic import (
 )
 
 from base import BaseBenchmark
-from src.models.benchmark import RunIdentity, RunKey
+from src.models.benchmark import ProcessRSSRecord, RunIdentity, RunKey
+from src.utils import MemoryUtils
 
 
 class QuantizationCostRecord(RunIdentity):
@@ -51,6 +52,8 @@ class QuantizationCostParameters(BaseModel):
 
 
 class QuantizationCostBenchmarkConfig(BaseModel):
+    # Optional benchmark-only projection of the observer CSV; no experiment schema changes.
+    process_rss_column: str | None = None
     input_files: list[Path]
     output_file: Path
     columns: QuantizationCostInputColumns
@@ -58,11 +61,14 @@ class QuantizationCostBenchmarkConfig(BaseModel):
 
 
 class QuantizationCostInput(BaseModel):
+    process_rss_records: list[ProcessRSSRecord] = Field(default_factory=list)
     config: QuantizationCostBenchmarkConfig
     records: list[QuantizationCostRecord]
 
 
 class QuantizationCostResult(RunIdentity):
+    # Maximum of call-end RSS samples, not a process lifetime/within-call peak.
+    max_end_process_rss_bytes: PositiveInt | None = None
     repetitions: PositiveInt
     expected_repetitions: PositiveInt
     complete_run: bool
@@ -82,6 +88,9 @@ class QuantizationCostBenchmark(BaseBenchmark):
     def calculate(self, data: QuantizationCostInput) -> list[QuantizationCostResult]:
         if not data.records:
             raise ValueError("Quantization cost requires saved measurements")
+        rss = MemoryUtils.index_rss(
+            data.process_rss_records, {(row.key(), row.call_id) for row in data.records}
+        )
         groups: dict[RunKey, list[QuantizationCostRecord]] = {}
         calls: set[tuple[RunKey, str]] = set()
         for row in data.records:
@@ -118,6 +127,9 @@ class QuantizationCostBenchmark(BaseBenchmark):
             median_time = median(durations)
             results.append(
                 QuantizationCostResult(
+                    max_end_process_rss_bytes=MemoryUtils.maximum_observed(
+                        [rss.get((row.key(), row.call_id)) for row in records]
+                    ),
                     **key._asdict(),
                     repetitions=len(records),
                     expected_repetitions=params.expected_repetitions,

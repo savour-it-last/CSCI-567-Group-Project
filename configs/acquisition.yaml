@@ -460,6 +460,9 @@ benchmarks:
       # The paper does not specify its exact window/stride/remainder policy.
       aggregation: token_weighted
   inference:
+    # Optional CPU diagnostic: map end_process_rss_bytes to calculate a separately
+    # labelled endpoint-RSS proxy. It never replaces the GPU peak column.
+    process_rss_column: null
     # This is what they did: WikiText2 inference timing, GPU memory, size, and MACs.
     # Our saved-call CSV schema separates warmups from measurements explicitly.
     input_files: [inference.csv]
@@ -484,6 +487,8 @@ benchmarks:
       # reading. Also report total_tokens_over_time without overwriting either.
       throughput_aggregation: mean_iteration
   quantization_cost:
+    # Optional observer endpoint RSS; set end_process_rss_bytes only for diagnostics.
+    process_rss_column: null
     # This is what they did: time the WHOLE quantization invocation, including
     # calibration and any method-specific optimization, and record its GPU peak.
     # These are saved observations; this benchmark never quantizes a model.
@@ -584,12 +589,16 @@ benchmarks:
       processed_tokens: processed_tokens
       throughput_aggregation: throughput_aggregation
       complete_run: complete_run
-      peak_gpu_memory_bytes: peak_gpu_memory_bytes
+      # Generic logical role; source remains the actual CUDA allocator peak.
+      memory_bytes: peak_gpu_memory_bytes
       # Change BOTH this mapping and params.model_size_measure to use parameters.
       model_size: model_storage_bytes
       tokens_per_second: tokens_per_second
       macs_per_call: macs_per_call
     params:
+      # CPU proxies must explicitly choose max_end_process_rss_proxy AND map
+      # memory_bytes to max_end_process_rss_bytes. See cpu_proxy_benchmark.yaml.
+      memory_measure: cuda_allocator_peak
       baseline_variant: fp16
       # Changes with selected models. Add qwen05b for the paper's second model;
       # add the larger checkpoint name when those saved results are available.
@@ -632,8 +641,12 @@ benchmarks:
       complete_run: complete_run
       time_aggregation: time_aggregation
       quantization_seconds: quantization_seconds
-      peak_gpu_memory_bytes: peak_gpu_memory_bytes
+      # Generic logical role; source remains the actual CUDA allocator peak.
+      memory_bytes: peak_gpu_memory_bytes
     params:
+      # CPU proxies must explicitly choose max_end_process_rss_proxy AND map
+      # memory_bytes to max_end_process_rss_bytes. See cpu_proxy_benchmark.yaml.
+      memory_measure: cuda_allocator_peak
       # Changes with the supplied saved models. Add qwen05b or the larger model
       # only when including their summaries in input_files.
       models: [smollm135m]

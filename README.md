@@ -1857,3 +1857,28 @@ The GPU-dependent SLMQ_infer and SLMQ_quant calculators have fixture coverage bu
 await actual NVIDIA memory observations. No CPU memory is substituted for GPU
 memory. Docker, CUDA execution, full calibration and larger-model runs remain
 untested and belong to the next milestone.
+
+
+### Explicit CPU memory proxy composites
+
+`python -m src.pipeline_runner --config configs/cpu_proxy_benchmark.yaml` reads
+existing per-call CSVs and runs the same inference/cost summaries and composite
+calculators. Set `process_rss_column` to the observer's endpoint RSS header. The
+summary retains `max_end_process_rss_bytes` separately; GPU peaks are unchanged.
+The maximum uses only measured inference calls, or all quantization repetitions.
+Missing, duplicate or unmatched RSS calls raise instead of silently shrinking the
+cohort. No experiment/model-call schema or observer behavior changes.
+
+For CPU proxies, configure `memory_measure: max_end_process_rss_proxy` and map
+`memory_bytes` to `max_end_process_rss_bytes`. Outputs identify themselves as
+`slmq_infer_cpu_proxy` / `slmq_quant_cpu_proxy`. The real GPU default remains
+`cuda_allocator_peak`, mapping `memory_bytes` to `peak_gpu_memory_bytes`; legacy
+SLMQ column keys are accepted when loading older saved configs.
+
+The real two-model CPU observations produced 12 inference proxy scores and 12
+quantization proxy scores. Independent RSS selection and score arithmetic checks
+passed, without Torch installed. These test data flow only: endpoint RSS includes
+allocator/process state, misses within-call peaks, and is not comparable to GPU
+allocator memory or the paper's reported composites. This diagnostic config pools
+both widths for cost normalization explicitly; select a separate fixed-width
+method cohort for each scientific comparison.

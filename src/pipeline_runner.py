@@ -15,9 +15,14 @@ import yaml
 
 from base import BaseBenchmark, BaseModelRunner
 from src.benchmarks.accuracy import AccuracyInput, AccuracyRecord
-from src.benchmarks.inference import InferenceInput, InferenceRecord
+from src.benchmarks.inference import (
+    InferenceBenchmarkConfig,
+    InferenceInput,
+    InferenceRecord,
+)
 from src.benchmarks.perplexity import PerplexityInput, PerplexityRecord
 from src.benchmarks.quantization_cost import (
+    QuantizationCostBenchmarkConfig,
     QuantizationCostInput,
     QuantizationCostRecord,
 )
@@ -58,7 +63,7 @@ from src.model_runners.forward import ForwardModelRunner
 from src.model_runners.likelihood import LikelihoodModelRunner
 from src.model_runners.quantization import QuantizationModelRunner
 from src.models.base import BaseCallObserver, ModelBundle, ResultT
-from src.models.benchmark import RunIdentity
+from src.models.benchmark import ProcessRSSRecord, RunIdentity
 from src.models.config import PipelineModule, TopLevelConfig
 from src.models.model_loader import HuggingFaceModelLoader
 from src.models.observation import ObservationColumns, ObservationMetrics
@@ -1101,6 +1106,22 @@ class BenchmarkPipelineRunner:
             writer.writeheader()
             writer.writerows(rows)
 
+    def _read_process_rss(
+        self, config: InferenceBenchmarkConfig | QuantizationCostBenchmarkConfig
+    ) -> list[ProcessRSSRecord]:
+        if config.process_rss_column is None:
+            return []
+        roles = {
+            name: getattr(config.columns, name) for name in RunIdentity.model_fields
+        }
+        roles.update(
+            call_id=config.columns.call_id, process_rss_bytes=config.process_rss_column
+        )
+        return [
+            ProcessRSSRecord.model_validate(row)
+            for row in self._read_rows(config.input_files, roles)
+        ]
+
     def run_accuracy(self) -> None:
         stage = self.config.benchmarks
         if stage is None or stage.accuracy is None:
@@ -1145,7 +1166,15 @@ class BenchmarkPipelineRunner:
                 config.input_files, config.columns.model_dump(exclude_none=True)
             )
         ]
-        rows = list(self.benchmark.run(InferenceInput(config=config, records=records)))
+        rows = list(
+            self.benchmark.run(
+                InferenceInput(
+                    config=config,
+                    records=records,
+                    process_rss_records=self._read_process_rss(config),
+                )
+            )
+        )
         self._write_results(destination, rows)
 
     def run_quantization_cost(self) -> None:
@@ -1161,7 +1190,13 @@ class BenchmarkPipelineRunner:
             for row in self._read_rows(config.input_files, config.columns.model_dump())
         ]
         rows = list(
-            self.benchmark.run(QuantizationCostInput(config=config, records=records))
+            self.benchmark.run(
+                QuantizationCostInput(
+                    config=config,
+                    records=records,
+                    process_rss_records=self._read_process_rss(config),
+                )
+            )
         )
         self._write_results(destination, rows)
 

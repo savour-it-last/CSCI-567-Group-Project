@@ -4,7 +4,14 @@ from pathlib import Path
 from statistics import fmean
 from typing import Annotated, Any, Literal, NamedTuple
 
-from pydantic import BaseModel, Field, FiniteFloat, NonNegativeInt, PositiveInt
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    Field,
+    FiniteFloat,
+    NonNegativeInt,
+    PositiveInt,
+)
 
 from base import BaseBenchmark
 from src.models.benchmark import RunIdentity, RunKey
@@ -20,7 +27,12 @@ class InferenceScoreRecord(RunIdentity):
     processed_tokens: PositiveInt
     throughput_aggregation: Annotated[str, Field(min_length=1)]
     complete_run: bool
-    peak_gpu_memory_bytes: Annotated[FiniteFloat, Field(gt=0)]
+    memory_bytes: Annotated[
+        FiniteFloat,
+        Field(
+            gt=0, validation_alias=AliasChoices("memory_bytes", "peak_gpu_memory_bytes")
+        ),
+    ]
     model_size: Annotated[FiniteFloat, Field(gt=0)]
     tokens_per_second: Annotated[FiniteFloat, Field(gt=0)]
     macs_per_call: Annotated[FiniteFloat, Field(gt=0)]
@@ -39,13 +51,18 @@ class InferenceScoreColumns(BaseModel):
     processed_tokens: str
     throughput_aggregation: str
     complete_run: str
-    peak_gpu_memory_bytes: str
+    memory_bytes: str = Field(
+        validation_alias=AliasChoices("memory_bytes", "peak_gpu_memory_bytes")
+    )
     model_size: str
     tokens_per_second: str
     macs_per_call: str
 
 
 class InferenceScoreParameters(BaseModel):
+    memory_measure: Literal["cuda_allocator_peak", "max_end_process_rss_proxy"] = (
+        "cuda_allocator_peak"
+    )
     baseline_variant: Annotated[str, Field(min_length=1)]
     models: Annotated[list[str], Field(min_length=1)]
     datasets: Annotated[dict[str, str], Field(min_length=1)]
@@ -77,6 +94,8 @@ class InferenceScoreKey(NamedTuple):
 
 
 class InferenceScoreResult(BaseModel):
+    memory_measure: Literal["cuda_allocator_peak", "max_end_process_rss_proxy"]
+    score_name: Literal["slmq_infer", "slmq_infer_cpu_proxy"]
     model: str | None
     variant: str
     protocol_id: str
@@ -175,10 +194,7 @@ class InferenceScoreBenchmark(BaseBenchmark):
                 raise ValueError(
                     "Inference cohort shapes or throughput settings differ"
                 )
-            memory = [
-                base.peak_gpu_memory_bytes / row.peak_gpu_memory_bytes
-                for row, base in pairs
-            ]
+            memory = [base.memory_bytes / row.memory_bytes for row, base in pairs]
             size = [base.model_size / row.model_size for row, base in pairs]
             tps = [
                 row.tokens_per_second / base.tokens_per_second for row, base in pairs
@@ -200,6 +216,10 @@ class InferenceScoreBenchmark(BaseBenchmark):
             )
             results.append(
                 InferenceScoreResult(
+                    memory_measure=params.memory_measure,
+                    score_name="slmq_infer_cpu_proxy"
+                    if params.memory_measure == "max_end_process_rss_proxy"
+                    else "slmq_infer",
                     **key._asdict(),
                     baseline_variant=params.baseline_variant,
                     batch_size=first.batch_size,

@@ -1,6 +1,6 @@
 from typing import Annotated, NamedTuple
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PositiveInt
 
 
 class RunKey(NamedTuple):
@@ -23,3 +23,8 @@ class RunIdentity(BaseModel):
         return RunKey(
             self.model, self.variant, self.dataset, self.split, self.protocol_id
         )
+
+
+class ProcessRSSRecord(RunIdentity):
+    call_id: Annotated[str, Field(min_length=1)]
+    process_rss_bytes: PositiveInt

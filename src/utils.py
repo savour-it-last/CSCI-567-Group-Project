@@ -6,6 +6,8 @@ from typing import Any, cast
 
 import yaml
 
+from src.models.benchmark import ProcessRSSRecord, RunKey
+
 
 class PathUtils:
     @staticmethod
@@ -75,3 +77,27 @@ class ActivationScaleCollector:
         self.scales[self.name] = (
             current if previous is None else torch.maximum(previous, current)
         )
+
+
+class MemoryUtils:
+    @staticmethod
+    def index_rss(
+        records: list[ProcessRSSRecord], expected: set[tuple[RunKey, str]]
+    ) -> dict[tuple[RunKey, str], int]:
+        values: dict[tuple[RunKey, str], int] = {}
+        for row in records:
+            key = (row.key(), row.call_id)
+            if key in values or key not in expected:
+                raise ValueError("Duplicate or unmatched process RSS call")
+            values[key] = row.process_rss_bytes
+        if values and set(values) != expected:
+            raise ValueError("Process RSS must cover every input call")
+        return values
+
+    @staticmethod
+    def maximum_observed(values: list[int | None]) -> int | None:
+        if all(value is None for value in values):
+            return None
+        if any(value is None for value in values):
+            raise ValueError("Process RSS must be present for every summarized call")
+        return max(value for value in values if value is not None)
