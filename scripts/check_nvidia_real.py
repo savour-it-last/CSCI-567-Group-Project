@@ -45,6 +45,9 @@ class NvidiaSmokeCheck:
         # Use the configured inference size/dtype; run a real device kernel.
         size = inference.sequence_length
         device = torch.device(loading.device)
+        # Availability checks do not initialize the CUDA allocator.
+        torch.cuda.init()
+        torch.cuda.set_device(device)
         torch.cuda.reset_peak_memory_stats(device)
         with torch.inference_mode():
             left = torch.ones(
