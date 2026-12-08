@@ -160,7 +160,7 @@ class CUDADiagnosticChecks(unittest.TestCase):
         self.assertEqual(mini.experiments.quantization_cost.execution.repetitions, 1)
         for case in mini.run.matrix.cases:
             assert case.quantization is not None
-            self.assertFalse(
+            self.assertTrue(
                 case.quantization.model_dump()["settings"]["deactivate_amp"]
             )
         self.assertEqual(config.model_dump(), original)

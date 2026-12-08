@@ -32,7 +32,12 @@ Pinned sources and versioned compatibility patches:
 The CPU SpinQuant implementation uses a Torch Hadamard reference, constant learning
 rate, no autocast and no gradient clipping. CPU OmniQuant disables CUDA AMP/scaling.
 Do not describe those implementations as the original distributed GPU launcher.
-The separate CUDA OmniQuant backend exposes AMP/deactivation explicitly. CUDA
+The CUDA OmniQuant configs disable AMP during optimization: the pinned
+[upstream launcher](https://github.com/OpenGVLab/OmniQuant/blob/feffe8ea87d80f7bb57b6e25e7cff9dc950fcc14/main.py#L235)
+automatically does this when either weights or activations use 8 bits. Calling
+the inner quantizer bypasses that launcher policy, so our YAML must provide it
+explicitly. This optimization precision does not change the W8A8/W4A8 bit settings
+or FP16 model-loading policy. CUDA
 SpinQuant exposes cosine/constant scheduling, warmup steps, clipping and optional
 BF16 autocast, using the compiled Hadamard operator. These policies are recorded
 in the recipe; our single-GPU loop is not the upstream distributed Trainer/FSDP

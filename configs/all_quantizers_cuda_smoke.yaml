@@ -177,7 +177,8 @@ run:
           lwc: true
           let: true
           augmented_loss: false
-          deactivate_amp: false
+          # Match pinned upstream main.py: 8-bit activations disable AMP.
+          deactivate_amp: true
           probability_bits: 16
           weight_group_size: null
           weight_quantization: per_channel
@@ -212,7 +213,8 @@ run:
           lwc: true
           let: true
           augmented_loss: false
-          deactivate_amp: false
+          # Match pinned upstream main.py: 8-bit activations disable AMP.
+          deactivate_amp: true
           probability_bits: 16
           weight_group_size: null
           weight_quantization: per_channel

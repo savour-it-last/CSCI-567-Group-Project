@@ -24,6 +24,34 @@ class RecordedStep:
 
 
 class CUDAQuantizationChecks(unittest.TestCase):
+    def test_omniquant_cuda_configs_preserve_upstream_eight_bit_amp_policy(
+        self,
+    ) -> None:
+        import yaml
+
+        root = Path(__file__).resolve().parents[1]
+        for name in ("omniquant_cuda_smoke.yaml", "all_quantizers_cuda_smoke.yaml"):
+            values = yaml.safe_load((root / "configs" / name).read_text())
+            recipes = (
+                [case["quantization"] for case in values["run"]["matrix"]["cases"]]
+                if values["run"].get("matrix")
+                else [values["quantization"]]
+            )
+            for recipe in recipes:
+                if recipe is None or recipe["method"] != "omniquant":
+                    continue
+                selected = OmniQuantCUDAConfig(**recipe)
+                settings = selected.settings
+                requires_no_amp = any(
+                    8 <= bits < 16
+                    for bits in (settings.weight_bits, settings.activation_bits)
+                )
+                self.assertEqual(settings.deactivate_amp, requires_no_amp)
+                arguments = OmniQuantCUDAQuantizer(settings).arguments(
+                    settings.batch_size
+                )
+                self.assertEqual(arguments.deactive_amp, requires_no_amp)
+
     def setUp(self) -> None:
         self.config = PipelineRunner.read_config(
             Path(__file__).resolve().parents[1] / "configs/omniquant_cpu_smoke.yaml"

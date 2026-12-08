@@ -2,7 +2,7 @@
 # Same Python/Torch/CUDA/Transformers image as every other method and FP16 reference.
 # CUDA backend is explicit: a missing GPU raises, with no CPU/MPS fallback.
 # Our source patch preserves GQA/Qwen compatibility and externalizes file writes.
-# deactivate_amp=false enables upstream CUDA AMP; set true for FP32 optimization.
+# Upstream main.py disables AMP for 8-bit weights OR activations (both cases here).
 # Retain all artifacts under this mounted path for inspection.
 top_level_path: /data/omniquant_cuda_smoke
 paths:
@@ -52,7 +52,7 @@ quantization:
     lwc: true
     let: true
     augmented_loss: false
-    deactivate_amp: false
+    deactivate_amp: true
     probability_bits: 16
     weight_group_size: null
     weight_quantization: per_channel
