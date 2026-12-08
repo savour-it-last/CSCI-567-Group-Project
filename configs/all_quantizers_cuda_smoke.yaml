@@ -652,3 +652,10 @@ cuda_smoke:
   models:
   - smollm135m
   - qwen05b
+# Only used by CUDA_SMOKE_DEBUG=mini; original AMP/algorithm settings stay fixed.
+# One measured calibration per selected variant; no model experiment runs.
+cuda_mini:
+  models: [smollm135m]
+  variants: [omniquant_w8a8, omniquant_w4a8]
+  repetitions: 1
+  detect_anomaly: true

@@ -6,6 +6,8 @@ import os
 import subprocess
 import sys
 import unittest
+import warnings
+from contextlib import redirect_stderr
 from importlib import import_module, util
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -14,7 +16,7 @@ from unittest.mock import patch
 import yaml
 
 from scripts.check_cuda_pipeline_real import CUDASmokeConfig
-from scripts.debug_cuda import CUDADiagnostics, TrainingTrace
+from scripts.debug_cuda import CUDADiagnosticConfig, CUDADiagnostics, TrainingTrace
 
 
 class CUDADiagnosticChecks(unittest.TestCase):
@@ -139,6 +141,62 @@ class CUDADiagnosticChecks(unittest.TestCase):
         )
         subprocess.run([sys.executable, "-c", command], check=True, capture_output=True)
 
+    def test_mini_keeps_amp_and_algorithm_settings_and_runs_no_experiments(
+        self,
+    ) -> None:
+        config = CUDADiagnosticConfig(**yaml.safe_load(self.path.read_text()))
+        original = config.model_dump()
+        runner = CUDADiagnostics()
+        mini = runner.mini_config(config)
+        self.assertEqual(mini.cuda_smoke.models, ["smollm135m"])
+        assert (
+            mini.run.matrix is not None
+            and mini.experiments.quantization_cost is not None
+        )
+        self.assertEqual(
+            [c.variant for c in mini.run.matrix.cases],
+            ["omniquant_w8a8", "omniquant_w4a8"],
+        )
+        self.assertEqual(mini.experiments.quantization_cost.execution.repetitions, 1)
+        for case in mini.run.matrix.cases:
+            assert case.quantization is not None
+            self.assertFalse(
+                case.quantization.model_dump()["settings"]["deactivate_amp"]
+            )
+        self.assertEqual(config.model_dump(), original)
+        self.assertEqual(
+            set(mini.run.modules or []),
+            {"prepare_quantizer", "experiment_quantization_cost", "quantize"},
+        )
+
+    def test_mini_continues_second_width_and_only_reloads_successful_checkpoint(
+        self,
+    ) -> None:
+        config = CUDADiagnosticConfig(**yaml.safe_load(self.path.read_text()))
+
+        def execute(
+            command: list[str], **kwargs: object
+        ) -> subprocess.CompletedProcess[str]:
+            failed = "omniquant_w8a8/quantization/" in command[-3]
+            return subprocess.CompletedProcess(command, 1 if failed else 0)
+
+        with TemporaryDirectory() as directory:
+            config.top_level_path = Path(directory) / "run"
+            runner = CUDADiagnostics()
+            with patch("scripts.debug_cuda.subprocess.run", side_effect=execute):
+                with self.assertRaises(SystemExit):
+                    runner.run_mini(config)
+            phases = {row["name"]: row["status"] for row in runner.results}
+            self.assertEqual(phases["smollm135m/omniquant_w8a8/quantization"], "failed")
+            self.assertEqual(
+                phases["smollm135m/omniquant_w8a8/checkpoint_reload"], "blocked"
+            )
+            self.assertEqual(phases["smollm135m/omniquant_w4a8/quantization"], "passed")
+            self.assertEqual(
+                phases["smollm135m/omniquant_w4a8/checkpoint_reload"], "passed"
+            )
+            self.assertEqual(len(phases), 6)
+
     def test_host_wrapper_retains_build_and_failure_output_and_exit_code(self) -> None:
         # Test doubles exercise only shell routing; no Docker daemon or GPU runs.
         with TemporaryDirectory() as directory:
@@ -177,6 +235,43 @@ class CUDADiagnosticChecks(unittest.TestCase):
             self.assertIn("TEST_BUILD_OUTPUT", log)
             self.assertIn("TEST_RUNTIME_FAILURE", log)
             self.assertIn("scripts.debug_cuda", log)
+
+    @unittest.skipUnless(util.find_spec("torch"), "Optional real CPU Torch check")
+    def test_mini_anomaly_detection_identifies_nan_backward_operation(self) -> None:
+        torch = import_module("torch")
+
+        def invalid_backward() -> None:
+            parameter = torch.nn.Parameter(torch.tensor([0.0]))
+            # Finite forward value, NaN derivative: the failure we must localize.
+            parameter.sqrt().square().sum().backward()
+
+        with TemporaryDirectory() as directory:
+            config = Path(directory) / "config.yaml"
+            config.write_text(self.path.read_text())
+            errors = io.StringIO()
+            with (
+                patch.object(
+                    sys,
+                    "argv",
+                    ["debug", "--config", str(config), "--stage", "quantization"],
+                ),
+                patch(
+                    "scripts.debug_cuda.PipelineCLI.run", side_effect=invalid_backward
+                ),
+                redirect_stderr(errors),
+                warnings.catch_warnings(),
+                self.assertRaisesRegex(RuntimeError, "SqrtBackward0"),
+            ):
+                warnings.simplefilter("always")
+                CUDADiagnostics().main()
+            self.assertIn("Traceback of forward call", errors.getvalue())
+            rows = [
+                json.loads(line)
+                for line in (config.parent / "training_trace.jsonl")
+                .read_text()
+                .splitlines()
+            ]
+            self.assertIn("SqrtBackward0", rows[-1]["error"])
 
     @unittest.skipUnless(util.find_spec("torch"), "Optional real CPU Torch check")
     def test_trace_observes_real_updates_and_fp16_rounding_without_changing_them(

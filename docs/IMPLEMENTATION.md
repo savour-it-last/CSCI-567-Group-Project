@@ -247,3 +247,12 @@ and FP16 conversion. Upstream INFO loss/gradient messages remain in the logs.
 All checkpoints and per-call CSVs remain available. Instrumentation synchronizes
 GPU reads and adds overhead: these outputs are diagnostics, not research timing
 or memory results. The regular smoke path remains uninstrumented.
+
+For the focused quantization test, use `CUDA_SMOKE_DEBUG=mini` instead of `1`.
+The same YAML's `cuda_mini` selects models/variants, repetitions and anomaly
+detection. Defaults select only SmolLM OmniQuant W8A8/W4A8 with one calibration
+invocation each and the original AMP settings. Autograd anomaly detection reports
+the forward operation responsible for a NaN backward failure. Both cases are
+attempted independently. Successful artifacts are reloaded without inference;
+there are no accuracy/PPL/inference/generation or benchmark runs. `tests.log`,
+per-case traces and `diagnostics.json` are retained as in the full diagnostic.

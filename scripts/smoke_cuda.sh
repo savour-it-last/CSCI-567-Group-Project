@@ -7,8 +7,12 @@ output_dir="${1:?Usage: bash scripts/smoke_cuda.sh /absolute/output_folder [conf
 config_file="${2:-$repo_root/configs/all_quantizers_cuda_smoke.yaml}"
 image_name="${CUDA_SMOKE_IMAGE:-csci567-quantization:cuda-smoke}"
 entry_module=scripts.check_cuda_pipeline_real
-if [[ "${CUDA_SMOKE_DEBUG:-0}" = 1 ]]; then
+entry_args=(--config /smoke/config.yaml)
+if [[ "${CUDA_SMOKE_DEBUG:-0}" = 1 || "${CUDA_SMOKE_DEBUG:-0}" = mini ]]; then
   entry_module=scripts.debug_cuda
+fi
+if [[ "${CUDA_SMOKE_DEBUG:-0}" = mini ]]; then
+  entry_args+=(--quantization-only)
 fi
 [[ "$output_dir" = /* ]] || { echo 'Output folder must be absolute.' >&2; exit 1; }
 [[ "$(uname -s)" = Linux ]] || { echo 'CUDA smoke requires a Linux NVIDIA host.' >&2; exit 1; }
@@ -28,5 +32,5 @@ docker run --rm --gpus all --ipc=host --user "$(id -u):$(id -g)" \
   --mount "type=bind,source=$output_dir,target=/data" \
   --mount "type=bind,source=$config_file,target=/smoke/config.yaml,readonly" \
   --entrypoint python "$image_name" \
-  -m "$entry_module" --config /smoke/config.yaml \
+  -m "$entry_module" "${entry_args[@]}" \
   2>&1 | tee -a "$output_dir/cuda_smoke.log" "$output_dir/tests.log"

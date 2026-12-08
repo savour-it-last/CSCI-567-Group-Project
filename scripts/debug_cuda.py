@@ -7,6 +7,7 @@ import logging
 import math
 import subprocess
 import sys
+from contextlib import nullcontext
 from importlib import import_module, metadata
 from pathlib import Path
 from time import time
@@ -14,6 +15,7 @@ from types import FrameType, TracebackType
 from typing import Any, TextIO
 
 import yaml
+from pydantic import BaseModel, Field, PositiveInt
 
 from scripts.check_cuda_pipeline_real import CUDASmokeConfig, CUDASmokePipelineRunner
 from scripts.check_nvidia_real import NvidiaSmokeCheck
@@ -22,6 +24,17 @@ from src.models.config import TopLevelConfig
 from src.models.model_loader import HuggingFaceModelLoader
 from src.pipeline_runner import ModelLoadingPipelineRunner, PipelineCLI
 from src.pipelines.matrix import QuantizationMatrixPipelineRunner
+
+
+class QuantizationMiniSettings(BaseModel):
+    models: list[str] = Field(min_length=1)
+    variants: list[str] = Field(min_length=1)
+    repetitions: PositiveInt
+    detect_anomaly: bool
+
+
+class CUDADiagnosticConfig(CUDASmokeConfig):
+    cuda_mini: QuantizationMiniSettings | None = None
 
 
 class TrainingTrace:
@@ -241,6 +254,94 @@ class CUDADiagnostics(CUDASmokePipelineRunner):
         self.save_report(root)
         print(f"BLOCKED: {name}: {reason}", flush=True)
 
+    def mini_config(self, config: CUDADiagnosticConfig) -> CUDADiagnosticConfig:
+        self.validate(config)
+        settings = config.cuda_mini
+        if settings is None:
+            raise ValueError("Configure cuda_mini for the quantization-only diagnostic")
+        selected = config.model_copy(deep=True)
+        assert selected.run.matrix is not None
+        available = {case.variant: case for case in selected.run.matrix.cases}
+        if (
+            len(set(settings.models)) != len(settings.models)
+            or len(set(settings.variants)) != len(settings.variants)
+            or any(model not in config.models for model in settings.models)
+            or any(name not in available for name in settings.variants)
+        ):
+            raise ValueError("Mini models/variants must be unique configured names")
+        selected.cuda_smoke.models = list(settings.models)
+        selected.run.matrix.cases = [available[name] for name in settings.variants]
+        if any(case.quantization is None for case in selected.run.matrix.cases):
+            raise ValueError("Mini variants must select actual quantization methods")
+        selected.run.modules = [
+            "prepare_quantizer",
+            "experiment_quantization_cost",
+            "quantize",
+        ]
+        cost = selected.experiments.quantization_cost
+        if cost is None:
+            raise ValueError("Configure quantization calibration inputs")
+        cost.execution.repetitions = settings.repetitions
+        cost.execution.record_limit = settings.repetitions
+        selected.run.datasets = [cost.dataset]
+        return selected
+
+    def run_mini(self, config: CUDADiagnosticConfig) -> None:
+        config = self.mini_config(config)
+        root = config.top_level_path
+        root.mkdir(parents=True, exist_ok=False)
+        self.job(root, "environment", config, root / "environment", "environment")
+        for model in config.cuda_smoke.models:
+            selected = self.model_config(config, model)
+            matrix = QuantizationMatrixPipelineRunner(selected)
+            assert selected.run.matrix is not None
+            acquisition = selected.model_copy(deep=True)
+            acquisition.run.matrix = None
+            acquisition.quantization = None
+            acquisition.run.modules = ["model", "datasets", "verify"]
+            acquired = self.job(
+                root,
+                f"{model}/acquisition",
+                acquisition,
+                selected.top_level_path / "acquisition",
+            )
+            for case in selected.run.matrix.cases:
+                name = f"{model}/{case.variant}"
+                if not acquired:
+                    self.blocked(root, name, "Acquisition failed")
+                    continue
+                value = matrix.case_config(case)
+                value.run.modules = ["prepare_quantizer", *(value.run.modules or [])]
+                folder = (
+                    selected.top_level_path
+                    / selected.run.matrix.output_path
+                    / case.variant
+                )
+                passed = self.job(
+                    root,
+                    name + "/quantization",
+                    value,
+                    folder / "quantization",
+                    "quantization",
+                )
+                if passed:
+                    restored = value.model_copy(deep=True)
+                    restored.run.modules = ["load"]
+                    self.job(
+                        root,
+                        name + "/checkpoint_reload",
+                        restored,
+                        folder / "checkpoint_reload",
+                    )
+                else:
+                    self.blocked(
+                        root, name + "/checkpoint_reload", "Quantization failed"
+                    )
+        self.save_report(root)
+        print(f"Quantization-only summary: {root / 'diagnostics.json'}", flush=True)
+        if any(row["status"] != "passed" for row in self.results):
+            raise SystemExit(1)
+
     def run_case(
         self, root: Path, name: str, config: TopLevelConfig, folder: Path
     ) -> bool:
@@ -408,14 +509,25 @@ class CUDADiagnostics(CUDASmokePipelineRunner):
         parser.add_argument("--config", required=True, type=Path)
         parser.add_argument(
             "--stage",
-            choices=["environment", "preflight", "pipeline", "audit", "generate"],
+            choices=[
+                "environment",
+                "preflight",
+                "pipeline",
+                "audit",
+                "generate",
+                "quantization",
+            ],
         )
         parser.add_argument("--plan", action="store_true")
+        parser.add_argument("--quantization-only", action="store_true")
         args = parser.parse_args()
-        config = CUDASmokeConfig(**yaml.safe_load(args.config.read_text()))
+        config = CUDADiagnosticConfig(**yaml.safe_load(args.config.read_text()))
         config.top_level_path = config.top_level_path.resolve()
         if args.plan:
-            self.validate(config)
+            if args.quantization_only:
+                config = self.mini_config(config)
+            else:
+                self.validate(config)
             assert config.run.matrix is not None
             print(
                 json.dumps(
@@ -435,18 +547,29 @@ class CUDADiagnostics(CUDASmokePipelineRunner):
             self.audit_case(config, args.config.parent)
         elif args.stage == "generate":
             self.generate(config, args.config.parent)
-        elif args.stage == "pipeline":
+        elif args.stage in {"pipeline", "quantization"}:
             logging.basicConfig(level=logging.INFO)
             sys.argv = ["pipeline", "--config", str(args.config)]
             with (args.config.parent / "training_trace.jsonl").open("w") as stream:
-                with TrainingTrace(stream):
+                trace = TrainingTrace(stream)
+                anomaly = (
+                    trace.torch.autograd.detect_anomaly(check_nan=True)
+                    if args.stage == "quantization"
+                    and config.cuda_mini is not None
+                    and config.cuda_mini.detect_anomaly
+                    else nullcontext()
+                )
+                with trace, anomaly:
                     PipelineCLI().run()
         else:
             if not Path("/.dockerenv").exists():
                 raise RuntimeError(
                     "Run through CUDA_SMOKE_DEBUG=1 bash scripts/smoke_cuda.sh"
                 )
-            self.run_suite(config)
+            if args.quantization_only:
+                self.run_mini(config)
+            else:
+                self.run_suite(config)
 
 
 if __name__ == "__main__":
