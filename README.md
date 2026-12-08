@@ -29,6 +29,9 @@ On the Linux NVIDIA node, build and run the Docker smoke suite:
 bash scripts/smoke_cuda.sh /absolute/writable/output_folder
 ```
 
+For [all-case model/quantization diagnostics](docs/IMPLEMENTATION.md#one-shot-model-diagnostics),
+prefix that command with `CUDA_SMOKE_DEBUG=1`; build and test output is saved in `tests.log`.
+
 ## Required versions
 
 Shared image: Python **3.11.14**, Torch **2.9.1/cu130**, CUDA **13.0.2**,

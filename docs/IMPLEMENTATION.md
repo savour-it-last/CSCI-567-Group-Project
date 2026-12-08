@@ -225,3 +225,25 @@ the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/c
 CUDA 13 minor-version compatibility requires R580 or newer; see the
 [NVIDIA release notes](https://docs.nvidia.com/cuda/archive/13.0.2/cuda-toolkit-release-notes/).
 The preflight must still establish compatibility on the actual node.
+
+### One-shot model diagnostics
+
+Run `CUDA_SMOKE_DEBUG=1 bash scripts/smoke_cuda.sh /absolute/fresh/output_folder`
+on the NVIDIA node. The single `scripts/debug_cuda.py` diagnostic uses the same
+image, YAML, production stages and bounded model inputs. It independently tests
+both model families, FP16 and every configured quantizer/width, checkpoint reload,
+prompt generation, accuracy/PPL/inference and saved-data calculations. Generated
+text is saved in each case's `generation/response.json`. Independent experiments and
+cases continue after failures; dependent consumers/comparisons are explicitly
+blocked when their inputs are incomplete. It exits nonzero for any failed or
+blocked check and never overwrites an existing `run/` directory.
+
+Read top-level `tests.log` for build output, progress and failure summaries, and
+`run/diagnostics.json` for every check's status and log path. Each case has
+phase folders containing the exact config, `pipeline.log`, and
+`training_trace.jsonl`. Traces capture actual optimizer steps, AMP scaler skips
+and scale changes, gradient finiteness, and clipping factors before/after updates
+and FP16 conversion. Upstream INFO loss/gradient messages remain in the logs.
+All checkpoints and per-call CSVs remain available. Instrumentation synchronizes
+GPU reads and adds overhead: these outputs are diagnostics, not research timing
+or memory results. The regular smoke path remains uninstrumented.
