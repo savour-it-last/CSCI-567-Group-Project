@@ -128,7 +128,7 @@ The GPU measure is `cuda_allocator_peak`. CPU proxies are not paper GPU scores.
 python -m pip install -r requirement-dev.txt
 bash scripts/smoke_all.sh
 # A focused module check, for example:
-bash scripts/smoke_quantization_experiment.sh
+bash scripts/smoke_all.sh quantization_experiment
 ```
 
 The full check runs tests, Ruff format/lint, strict mypy and shell syntax checks.
