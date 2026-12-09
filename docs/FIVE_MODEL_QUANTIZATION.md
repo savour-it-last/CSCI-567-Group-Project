@@ -130,6 +130,63 @@ They require the matching project loader/quantizer implementation. Saving them
 does not establish integer memory savings, compressed storage, or faster
 inference; 30 checkpoints can take substantial disk space.
 
+## Targeted retry for nonfinite Qwen OmniQuant loss
+
+If only `qwen25_15b/omniquant_w8a8` and `omniquant_w4a8` fail with nonfinite
+loss, do not discard successful cases or rerun all models. The trace alone
+cannot identify whether the reference activations, quantized outputs, or
+optimizer updates first became nonfinite. The patched error now includes the
+layer, epoch, batch, loss, and reference/output finiteness to help diagnose it.
+
+The following is a controlled retry with FP32 loading and lower learning rates,
+not a guarantee that numerical instability is resolved. The source patch honors
+the loaded model dtype instead of unconditionally casting optimized layers to
+FP16. Existing default FP16 runs retain their FP16 casting behavior.
+FP32 may need substantially more GPU memory and checkpoint space.
+
+Sync the updated script and both OmniQuant patches to the Linux checkout first.
+Build under a new tag to retain the old image for existing artifacts:
+
+```bash
+docker build --target quantization -t csci567-quantization:qwen-omni-fp32 .
+
+original_dir=/workspace/five_model_quantization
+retry_dir=/workspace/qwen15b_omniquant_fp32
+mkdir -p "$retry_dir"
+
+docker run -d --rm --gpus all --ipc=host \
+  --name qwen15b-omniquant-retry \
+  --user "$(id -u):$(id -g)" \
+  -e HOME=/tmp \
+  -e HF_HOME=/data/hf_cache \
+  -e TOKENIZERS_PARALLELISM=false \
+  -e PYTHONUNBUFFERED=1 \
+  -e PYTHONDONTWRITEBYTECODE=1 \
+  --mount "type=bind,source=$(pwd),target=/app,readonly" \
+  --mount "type=bind,source=$original_dir,target=/inputs,readonly" \
+  --mount "type=bind,source=$retry_dir,target=/data" \
+  --entrypoint python \
+  csci567-quantization:qwen-omni-fp32 \
+  -m scripts.quantize_five_models \
+  --output-root /data --inputs-root /inputs \
+  --models qwen25_15b --methods omniquant \
+  --omniquant-dtype float32 \
+  --omniquant-let-lr 0.0005 --omniquant-lwc-lr 0.001
+
+docker logs -f qwen15b-omniquant-retry
+```
+
+`--inputs-root` reuses the old run's locked revision, model weights, and WikiText2
+dataset. A missing locked revision is rejected instead of modifying the shared
+revision file. With the read-only mount, missing inputs cannot be downloaded into
+the old run. New checkpoints, configs, logs, and measurements go exclusively into
+the retry folder. Loading those retry checkpoints later also requires both mounts,
+at the same `/inputs` and `/data` paths. Keep old artifacts with their matching old
+image/source: changing an upstream patch changes its recorded source identity.
+
+Compare results with their actual recorded dtype and settings. An FP32 retry has
+a different timing/memory protocol from the default FP16 run.
+
 ## Model information checked
 
 The Hub configurations identify SmolLM2 as Llama and Qwen2.5 as Qwen2:

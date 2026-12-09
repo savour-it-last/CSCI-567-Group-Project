@@ -242,17 +242,30 @@
  
              for epochs in range(args.epochs):
                  loss_list = []
-@@ -261,8 +259,7 @@
+@@ -261,8 +259,12 @@
                          if args.aug_loss:
                              loss += loss_func(fp_inps_2[index:index+args.batch_size,], quant_out)
                      if not math.isfinite(loss.item()):
 -                        logger.info("Loss is NAN, stopping training")
 -                        pdb.set_trace()
-+                        raise FloatingPointError("OmniQuant loss is nonfinite")
++                        raise FloatingPointError(
++                            f"OmniQuant loss is nonfinite: layer={i}, epoch={epochs}, batch={j}, "
++                            f"loss={loss.item()}, "
++                            f"reference_finite={bool(torch.isfinite(fp_inps[index:index+args.batch_size]).all())}, "
++                            f"output_finite={bool(torch.isfinite(quant_out).all())}"
++                        )
  
                      loss_list.append(loss.detach().cpu())
                      optimizer.zero_grad()
-@@ -280,44 +277,25 @@
+@@ -274,50 +276,32 @@
+                 logger.info(f"layer {i} iter {epochs} loss:{loss_mean} norm:{norm_mean} max memory_allocated {torch.cuda.max_memory_allocated(lm._device) / 1024**2} ")
+             clear_temp_variable(qlayer)
+             del optimizer
+-        qlayer.half()
++        # Preserve an explicitly requested FP32 model through quantization/save.
++        qlayer.to(dtype=next(model.parameters()).dtype)
+         # real smooth and quantization
+         smooth_and_quant_inplace(qlayer, args, is_llama)
          if args.epochs>0:
              # update input of quantization model
              with torch.no_grad():

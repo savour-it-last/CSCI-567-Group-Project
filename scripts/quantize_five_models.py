@@ -44,6 +44,10 @@ class Settings:
     length: int = 512
     omniquant_epochs: int = 5
     spinquant_steps: int = 100
+    inputs: Path | None = None
+    omniquant_dtype: str = "float16"
+    omniquant_let_lr: float | None = None
+    omniquant_lwc_lr: float | None = None
 
 
 def save_json(path: Path, value: Any) -> None:
@@ -76,6 +80,9 @@ def case_config(
     config.run.modules = ["prepare_quantizer", "quantize"]
     config.paths.full_models = Path("full_models")
     config.paths.datasets = Path("datasets")
+    if settings.inputs is not None:
+        config.paths.full_models = settings.inputs / "full_models"
+        config.paths.datasets = settings.inputs / "datasets"
     config.models = {
         key: ModelConfig(
             source=MODEL_IDS[key],
@@ -97,6 +104,10 @@ def case_config(
         config.quantization.settings.epochs = settings.omniquant_epochs
         # FP32 optimization avoids FP16 GradScaler warmup skipping a short run.
         config.quantization.settings.deactivate_amp = True
+        if settings.omniquant_let_lr is not None:
+            config.quantization.settings.let_lr = settings.omniquant_let_lr
+        if settings.omniquant_lwc_lr is not None:
+            config.quantization.settings.lwc_lr = settings.omniquant_lwc_lr
     elif config.quantization.method == "spinquant":
         config.quantization.settings.optimization_steps = settings.spinquant_steps
     loading = config.model_loading
@@ -105,7 +116,11 @@ def case_config(
         raise ValueError("Template requires model loading and calibration settings")
     folder = Path("quantized") / key / variant
     loading.device, loading.dtype = settings.device, "float16"
-    loading.checkpoint_path = settings.output / "full_models" / key
+    if method == "omniquant":
+        loading.dtype = (
+            "float32" if settings.omniquant_dtype == "float32" else "float16"
+        )
+    loading.checkpoint_path = settings.output / config.paths.full_models / key
     loading.tokenizer_path = loading.checkpoint_path
     loading.quantized_path = folder / "checkpoint"
     loading.local_files_only = True
@@ -136,13 +151,15 @@ def request_identity(config: TopLevelConfig) -> dict[str, Any]:
     return {"config": config.model_dump(mode="json"), "quantizer_source": source}
 
 
-def resolve_revision(key: str, output: Path) -> str:
+def resolve_revision(key: str, output: Path, *, read_only: bool = False) -> str:
     """Resolve main once; subsequent invocations reuse the locked Hub commit."""
     from huggingface_hub import HfApi
 
     path = output / "model_revisions.json"
     revisions = json.loads(path.read_text()) if path.exists() else {}
     if key not in revisions:
+        if read_only:
+            raise ValueError(f"No locked revision for {key} in shared inputs: {path}")
         info = HfApi().model_info(MODEL_IDS[key], revision="main")
         if not info.sha:
             raise ValueError(f"No Hub revision returned for {MODEL_IDS[key]}")
@@ -158,7 +175,7 @@ def ensure_model(config: TopLevelConfig) -> None:
     from src.models.model_downloader import ModelDownloader
 
     selected = config.models[config.run.model]
-    destination = config.top_level_path / "full_models" / config.run.model
+    destination = config.top_level_path / config.paths.full_models / selected.folder
     identity = {"source": selected.source, "revision": selected.revision}
     marker = destination / "download_complete.json"
     if destination.exists():
@@ -166,7 +183,7 @@ def ensure_model(config: TopLevelConfig) -> None:
             raise ValueError(f"Unverified or different full model at {destination}")
         return
     # Keep interrupted Hub transfers here so the next call can resume them.
-    staging = config.top_level_path / ".downloads" / config.run.model
+    staging = destination.parent.parent / ".downloads" / config.run.model
     ModelDownloader().download(selected, staging)
     architecture = json.loads((staging / "config.json").read_text())
     if architecture.get("model_type") not in {"llama", "qwen2"}:
@@ -312,6 +329,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-root", type=Path, required=True)
     parser.add_argument(
+        "--inputs-root",
+        type=Path,
+        help="Reuse model_revisions.json, full_models and datasets from an existing run",
+    )
+    parser.add_argument(
         "--base-config",
         type=Path,
         default=REPOSITORY / "configs/all_quantizers_cuda_smoke.yaml",
@@ -331,6 +353,11 @@ def main() -> None:
     parser.add_argument("--calibration-samples", type=int, default=128)
     parser.add_argument("--calibration-length", type=int, default=512)
     parser.add_argument("--omniquant-epochs", type=int, default=5)
+    parser.add_argument(
+        "--omniquant-dtype", choices=("float16", "float32"), default="float16"
+    )
+    parser.add_argument("--omniquant-let-lr", type=float)
+    parser.add_argument("--omniquant-lwc-lr", type=float)
     parser.add_argument("--spinquant-steps", type=int, default=100)
     parser.add_argument("--plan", action="store_true")
     args = parser.parse_args()
@@ -346,13 +373,32 @@ def main() -> None:
         )
     if not args.device.startswith("cuda"):
         parser.error("This script selects the CUDA quantizer implementations")
-    settings = Settings(args.output_root.resolve(), args.device, *values)
+    for rate in (args.omniquant_let_lr, args.omniquant_lwc_lr):
+        if rate is not None and (not 0 < rate < float("inf")):
+            parser.error("OmniQuant learning rates must be finite and positive")
+    settings = Settings(
+        args.output_root.resolve(),
+        args.device,
+        *values,
+        inputs=args.inputs_root.resolve() if args.inputs_root is not None else None,
+        omniquant_dtype=args.omniquant_dtype,
+        omniquant_let_lr=args.omniquant_let_lr,
+        omniquant_lwc_lr=args.omniquant_lwc_lr,
+    )
     template = PipelineRunner.read_config(args.base_config)
     results: list[dict[str, Any]] = []
     failures = 0
     for key in dict.fromkeys(args.models):
         try:
-            revision = "main" if args.plan else resolve_revision(key, settings.output)
+            revision = (
+                "main"
+                if args.plan
+                else resolve_revision(
+                    key,
+                    settings.inputs or settings.output,
+                    read_only=settings.inputs is not None,
+                )
+            )
         except Exception as error:
             results.append({"model": key, "status": "failed", "error": str(error)})
             failures += 1

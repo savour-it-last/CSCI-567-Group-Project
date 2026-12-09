@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -134,6 +135,83 @@ class FiveModelQuantizationChecks(unittest.TestCase):
             self.assertEqual(resolve_revision("smollm2_135m", self.root), "b" * 40)
             self.assertEqual(resolve_revision("smollm2_135m", self.root), "b" * 40)
         info.assert_called_once_with(MODEL_IDS["smollm2_135m"], revision="main")
+
+    def test_fp32_retry_changes_only_omniquant_precision_and_rates(self) -> None:
+        settings = replace(
+            self.settings,
+            omniquant_dtype="float32",
+            omniquant_let_lr=0.0005,
+            omniquant_lwc_lr=0.001,
+        )
+        for method in METHODS:
+            config = case_config(
+                self.template, settings, "qwen25_15b", "a" * 40, method, 8
+            )
+            assert config.model_loading is not None
+            assert config.quantization is not None
+            if config.quantization.method == "omniquant":
+                self.assertEqual(config.model_loading.dtype, "float32")
+                self.assertEqual(config.quantization.settings.let_lr, 0.0005)
+                self.assertEqual(config.quantization.settings.lwc_lr, 0.001)
+                self.assertTrue(config.quantization.settings.deactivate_amp)
+            else:
+                self.assertEqual(config.model_loading.dtype, "float16")
+
+    def test_retry_reuses_shared_model_and_revision_without_downloading(self) -> None:
+        inputs = self.root / "original_run"
+        retry = self.root / "retry"
+        settings = replace(self.settings, output=retry, inputs=inputs)
+        config = case_config(
+            self.template, settings, "qwen25_15b", "a" * 40, "omniquant", 8
+        )
+        model = config.models["qwen25_15b"]
+        destination = inputs / "full_models/qwen25_15b"
+        save_json(
+            destination / "download_complete.json",
+            {"source": model.source, "revision": model.revision},
+        )
+        save_json(
+            inputs / "model_revisions.json",
+            {"qwen25_15b": {"source": model.source, "revision": model.revision}},
+        )
+        with (
+            patch("src.models.model_downloader.ModelDownloader.download") as download,
+            patch("huggingface_hub.HfApi.model_info") as hub,
+        ):
+            self.assertEqual(
+                resolve_revision("qwen25_15b", inputs, read_only=True), "a" * 40
+            )
+            ensure_model(config)
+            with self.assertRaisesRegex(ValueError, "No locked revision"):
+                resolve_revision("smollm2_135m", inputs, read_only=True)
+        download.assert_not_called()
+        hub.assert_not_called()
+        self.assertEqual(config.paths.datasets, inputs / "datasets")
+        assert config.model_loading is not None
+        self.assertEqual(config.model_loading.checkpoint_path, destination)
+        self.assertEqual(config.top_level_path, retry)
+        self.assertFalse(retry.exists())
+
+    def test_learning_rate_flags_reject_nonfinite_or_nonpositive_values(self) -> None:
+        for rate in ("0", "-0.1", "nan", "inf"):
+            with (
+                self.subTest(rate=rate),
+                patch.object(
+                    sys,
+                    "argv",
+                    [
+                        "quantize_five_models",
+                        "--output-root",
+                        str(self.root / "unused"),
+                        "--omniquant-let-lr",
+                        rate,
+                        "--plan",
+                    ],
+                ),
+            ):
+                with self.assertRaises(SystemExit) as result:
+                    main()
+                self.assertEqual(result.exception.code, 2)
 
     def test_failed_plan_does_not_create_output(self) -> None:
         output = self.root / "must_not_exist"
