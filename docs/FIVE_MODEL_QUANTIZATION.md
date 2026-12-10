@@ -148,11 +148,9 @@ Sync the updated script and both OmniQuant patches to the Linux checkout first.
 Build under a new tag to retain the old image for existing artifacts:
 
 ```bash
-docker build --target quantization -t csci567-quantization:qwen-omni-fp32 .
+docker build --target quantization -t csci567-quantization:qwen-omni-fp32-buffers .
 
 original_dir=/workspace/five_model_quantization
-retry_dir=/workspace/qwen15b_omniquant_fp32
-mkdir -p "$retry_dir"
 
 docker run -d --rm --gpus all --ipc=host \
   --name qwen15b-omniquant-retry \
@@ -163,12 +161,11 @@ docker run -d --rm --gpus all --ipc=host \
   -e PYTHONUNBUFFERED=1 \
   -e PYTHONDONTWRITEBYTECODE=1 \
   --mount "type=bind,source=$(pwd),target=/app,readonly" \
-  --mount "type=bind,source=$original_dir,target=/inputs,readonly" \
-  --mount "type=bind,source=$retry_dir,target=/data" \
+  --mount "type=bind,source=$original_dir,target=/data" \
   --entrypoint python \
-  csci567-quantization:qwen-omni-fp32 \
+  csci567-quantization:qwen-omni-fp32-buffers \
   -m scripts.quantize_five_models \
-  --output-root /data --inputs-root /inputs \
+  --output-root /data/retries/qwen15b_omniquant_fp32_buffers --inputs-root /data \
   --models qwen25_15b --methods omniquant \
   --omniquant-dtype float32 \
   --omniquant-let-lr 0.0005 --omniquant-lwc-lr 0.001
@@ -176,13 +173,27 @@ docker run -d --rm --gpus all --ipc=host \
 docker logs -f qwen15b-omniquant-retry
 ```
 
-`--inputs-root` reuses the old run's locked revision, model weights, and WikiText2
-dataset. A missing locked revision is rejected instead of modifying the shared
-revision file. With the read-only mount, missing inputs cannot be downloaded into
-the old run. New checkpoints, configs, logs, and measurements go exclusively into
-the retry folder. Loading those retry checkpoints later also requires both mounts,
-at the same `/inputs` and `/data` paths. Keep old artifacts with their matching old
-image/source: changing an upstream patch changes its recorded source identity.
+`--inputs-root /data` reuses the old run's locked revision, model weights, and
+WikiText2 dataset. A missing locked revision is rejected instead of modifying the
+shared revision file. New checkpoints, configs, logs, and measurements go into
+`/workspace/five_model_quantization/retries/qwen15b_omniquant_fp32_buffers/`
+on the host, keeping the original case folders intact. Loading retry checkpoints
+later requires the same original-folder mount at `/data`. Keep old artifacts with
+their matching old image/source: changing a patch changes its source identity.
+
+The patches also detach the original frozen weight and bias when registering them
+as `QuantLinear` buffers. Without detaching, a no-op `.float()` conversion can
+leave a `Parameter` object in a buffer. Assigning that object to `temp_weight`
+accidentally registers a parameter; the next assignment of a quantized tensor
+then raises `TypeError`. This fix preserves buffer values and allows gradients
+through the learned clipping parameters, without training the base weights.
+
+To run the tiny CPU-only regression against the image's actual patched source:
+
+```bash
+docker run --rm --entrypoint python csci567-quantization:qwen-omni-fp32-buffers \
+  -m scripts.check_omniquant_buffers_real --source /opt/omniquant
+```
 
 Compare results with their actual recorded dtype and settings. An FP32 retry has
 a different timing/memory protocol from the default FP16 run.

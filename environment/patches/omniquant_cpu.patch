@@ -172,6 +172,18 @@
 +    k_proj.bias.mul_(scales)
 --- a/quantize/int_linear.py
 +++ b/quantize/int_linear.py
+@@ -23,9 +23,9 @@
+         super().__init__()
+         self.fwd_kwargs = dict()
+         self.fwd_func = F.linear
+-        self.register_buffer('weight',org_module.weight)
++        self.register_buffer('weight',org_module.weight.detach())
+         if org_module.bias is not None:
+-            self.register_buffer('bias',org_module.bias)
++            self.register_buffer('bias',org_module.bias.detach())
+         else:
+             self.bias = None
+         self.in_features = org_module.in_features
 @@ -59,6 +59,9 @@
          if self.use_act_quant and not self.disable_input_quant:
              input = self.act_quantizer(input)
