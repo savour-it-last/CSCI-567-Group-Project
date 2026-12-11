@@ -1,0 +1,515 @@
+"""Offline evaluation planning, strict checkpoint reuse, and saved-cost checks."""
+
+import contextlib
+import csv
+import io
+import json
+import sys
+import tempfile
+import unittest
+from dataclasses import replace
+from pathlib import Path
+from unittest.mock import patch
+
+import yaml
+
+from scripts.quantize_five_models import (
+    MODEL_IDS,
+    REPOSITORY,
+    Settings,
+    case_config,
+    save_json,
+)
+from scripts.run_full_experiments import (
+    ACCURACY_TASKS,
+    VARIANTS,
+    Options,
+    collect_jobs,
+    comparison,
+    comparisons,
+    completed,
+    digest_file,
+    lock_hardware,
+    lock_protocol,
+    main,
+    prepare_job,
+    recorded_case,
+    save_table,
+    saved_cost_hardware,
+    task_config,
+    worker,
+)
+from src.models.config import TopLevelConfig
+from src.pipeline_runner import PipelineRunner
+
+
+class FullExperimentChecks(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.inputs = self.root / "saved"
+        self.options = Options(self.inputs, self.inputs / "full_experiments")
+        self.template_path = REPOSITORY / "configs/acquisition.yaml"
+        self.template = PipelineRunner.read_config(self.template_path)
+        self.quant_template = PipelineRunner.read_config(
+            REPOSITORY / "configs/all_quantizers_cuda_smoke.yaml"
+        )
+        save_json(
+            self.inputs / "model_revisions.json",
+            {
+                key: {"source": source, "revision": "a" * 40}
+                for key, source in MODEL_IDS.items()
+            },
+        )
+
+    def publish(self, model: str, variant: str) -> None:
+        full = self.inputs / "full_models" / model
+        full.mkdir(parents=True, exist_ok=True)
+        (full / "config.json").write_text("{}")
+        (full / "model.safetensors").write_bytes(b"synthetic full weights")
+        if variant == "fp16":
+            return
+        method, width = variant.split("_w")
+        bits = int(width[0])
+        settings = Settings(self.inputs)
+        if model == "qwen25_15b" and method == "omniquant":
+            settings = replace(
+                settings, omniquant_dtype="float32", omniquant_let_lr=0.0005
+            )
+        config = case_config(
+            self.quant_template, settings, model, "a" * 40, method, bits
+        )
+        source = self.inputs / "cases" / model / variant
+        source.mkdir(parents=True)
+        (source / "config.yaml").write_text(
+            yaml.safe_dump(config.model_dump(mode="json"))
+        )
+        destination = self.inputs / "quantized" / model / variant / "checkpoint"
+        destination.mkdir(parents=True)
+        for name in ("config.json", "tokenizer_config.json"):
+            (destination / name).write_text("{}")
+        (destination / "model.pt").write_bytes(b"synthetic quantized weights")
+        assert config.quantization is not None
+        manifest = {
+            "model_source": MODEL_IDS[model],
+            "model_revision": "a" * 40,
+            "settings": config.quantization.settings.model_dump(mode="json"),
+            "recipe": config.quantization.model_dump(mode="json"),
+            "calibration": {"dataset": "wikitext2", "samples": 128},
+        }
+        (destination / "artifact.yaml").write_text(yaml.safe_dump(manifest))
+        cost = config.experiments.quantization_cost
+        assert cost is not None
+        logical = {
+            "model": model,
+            "variant": variant,
+            "dataset": "wikitext2",
+            "split": "train",
+            "protocol_id": cost.execution.protocol_id,
+            "call_id": "repetition:0",
+            "repetition": 0,
+            "elapsed_seconds": 3.5,
+            "peak_gpu_memory_bytes": 2048,
+        }
+        aliases = cost.execution.output_columns.model_dump()
+        save_table(
+            source / "quantization_cost.csv",
+            [{aliases[name]: value for name, value in logical.items()}],
+        )
+
+    def config(
+        self, variant: str = "smoothquant_w8a8", model: str = "smollm2_135m"
+    ) -> tuple[TopLevelConfig, dict[str, object]]:
+        self.publish(model, variant)
+        return recorded_case(self.template, self.options, model, variant)
+
+    def test_full_plan_has_35_cases_275_jobs_and_never_selects_quantization(
+        self,
+    ) -> None:
+        for model in MODEL_IDS:
+            for variant in VARIANTS:
+                self.publish(model, variant)
+        buffer = io.StringIO()
+        with (
+            patch.object(
+                sys,
+                "argv",
+                ["run_full_experiments", "--models-root", str(self.inputs), "--plan"],
+            ),
+            contextlib.redirect_stdout(buffer),
+        ):
+            main()
+        report = json.loads(buffer.getvalue())
+        self.assertEqual(len(report["cases"]), 35)
+        self.assertEqual(len(report["jobs"]), 275)
+        forbidden = {
+            "model",
+            "quantize",
+            "prepare_quantizer",
+            "experiment_quantization_cost",
+        }
+        self.assertTrue(
+            all(not forbidden.intersection(job["modules"]) for job in report["jobs"])
+        )
+        self.assertFalse(self.options.output.exists())
+
+    def test_full_limits_and_inference_shape_are_explicit(self) -> None:
+        base, _ = self.config()
+        for kind, dataset in (
+            ("accuracy", "mmlu"),
+            ("perplexity", "wikitext2"),
+            ("inference", "wikitext2"),
+        ):
+            config = task_config(base, self.options, "smoothquant_w8a8", kind, dataset)
+            execution = getattr(config.experiments, kind).execution
+            self.assertIsNone(execution.record_limit)
+            self.assertTrue(execution.skip_completed_calls)
+            if kind == "perplexity":
+                self.assertEqual(execution.window_tokens, 2048)
+                self.assertEqual(execution.scoring.max_input_tokens, 2048)
+            if kind == "inference":
+                self.assertEqual(
+                    (
+                        execution.batch_size,
+                        execution.sequence_length,
+                        execution.warmup_iterations,
+                        execution.measured_iterations,
+                    ),
+                    (1, 128, 10, 100),
+                )
+        self.assertEqual(
+            set(ACCURACY_TASKS),
+            {"arc_easy", "arc_challenge", "piqa", "mmlu", "hellaswag"},
+        )
+
+    def test_saved_fp32_recipe_and_baseline_revision_are_preserved(self) -> None:
+        base, metadata = self.config("omniquant_w8a8", "qwen25_15b")
+        assert base.model_loading is not None and base.quantization is not None
+        assert base.quantization.method == "omniquant"
+        self.assertEqual(base.model_loading.dtype, "float32")
+        self.assertEqual(metadata["loading_dtype"], "float32")
+        self.assertEqual(base.quantization.settings.let_lr, 0.0005)
+        baseline, _ = recorded_case(self.template, self.options, "qwen25_15b", "fp16")
+        assert baseline.model_loading is not None
+        self.assertIsNone(baseline.quantization)
+        self.assertEqual(baseline.model_loading.dtype, "float16")
+        self.assertEqual(baseline.models["qwen25_15b"].revision, "a" * 40)
+
+    def test_missing_quantized_artifact_is_rejected_without_any_worker(self) -> None:
+        self.publish("smollm2_135m", "spinquant_w8a8")
+        checkpoint = (
+            self.inputs / "quantized/smollm2_135m/spinquant_w8a8/checkpoint/model.pt"
+        )
+        checkpoint.unlink()
+        with patch("scripts.run_full_experiments.execute_job") as execute:
+            with self.assertRaisesRegex(FileNotFoundError, "Missing/incomplete"):
+                recorded_case(
+                    self.template, self.options, "smollm2_135m", "spinquant_w8a8"
+                )
+        execute.assert_not_called()
+
+    def test_cost_worker_reads_original_csv_without_model_loading_or_quantization(
+        self,
+    ) -> None:
+        base, metadata = self.config()
+        config = task_config(
+            base, self.options, "smoothquant_w8a8", "quantization_cost", "wikitext2"
+        )
+        original = (
+            self.inputs / "cases/smollm2_135m/smoothquant_w8a8/quantization_cost.csv"
+        )
+        previous = original.read_bytes()
+        folder = prepare_job(config, metadata, "quantization_cost", "wikitext2")
+        with (
+            patch(
+                "src.factories.quantization_pipelines.QuantizationPipelineFactory.create"
+            ) as factory,
+            patch("src.pipeline_runner.ModelLoadingPipelineRunner.load_full") as load,
+        ):
+            worker(folder)
+        factory.assert_not_called()
+        load.assert_not_called()
+        self.assertEqual(original.read_bytes(), previous)
+        with (folder / "summary.csv").open(newline="") as stream:
+            record = next(csv.DictReader(stream))
+        self.assertEqual(record["repetitions"], "1")
+        self.assertEqual(float(record["quantization_seconds"]), 3.5)
+
+    def test_worker_uses_direct_native_load_and_never_ensure(self) -> None:
+        base, metadata = self.config()
+        config = task_config(
+            base, self.options, "smoothquant_w8a8", "accuracy", "arc_easy"
+        )
+        folder = prepare_job(config, metadata, "accuracy", "arc_easy")
+        with patch(
+            "src.factories.quantization_pipelines.QuantizationPipelineFactory.create"
+        ) as factory:
+            factory.return_value.load.side_effect = RuntimeError(
+                "direct restore reached"
+            )
+            with self.assertRaisesRegex(RuntimeError, "direct restore reached"):
+                worker(folder)
+        factory.return_value.load.assert_called_once()
+        factory.return_value.ensure.assert_not_called()
+
+    def test_protocol_and_job_identity_reject_changed_settings(self) -> None:
+        lock_protocol(self.options, self.template_path, plan=False)
+        with self.assertRaisesRegex(ValueError, "protocol changed"):
+            lock_protocol(
+                replace(self.options, ppl_window=512), self.template_path, plan=False
+            )
+        base, metadata = self.config()
+        config = task_config(
+            base, self.options, "smoothquant_w8a8", "accuracy", "arc_easy"
+        )
+        prepare_job(config, metadata, "accuracy", "arc_easy")
+        assert config.experiments.accuracy.execution is not None
+        config.experiments.accuracy.execution.scoring.max_input_tokens = 64
+        with self.assertRaisesRegex(ValueError, "Job settings/checkpoint changed"):
+            prepare_job(config, metadata, "accuracy", "arc_easy")
+
+    def test_done_marker_requires_unchanged_summary(self) -> None:
+        base, metadata = self.config()
+        config = task_config(
+            base, self.options, "smoothquant_w8a8", "accuracy", "arc_easy"
+        )
+        folder = prepare_job(config, metadata, "accuracy", "arc_easy")
+        save_table(folder / "summary.csv", [{"example": 1}])
+        save_json(
+            folder / "state.json",
+            {
+                "status": "completed",
+                "summary_sha256": digest_file(folder / "summary.csv"),
+            },
+        )
+        self.assertTrue(completed(folder))
+        self.assertEqual(len(collect_jobs(self.options.output)), 1)
+        (folder / "summary.csv").write_text("changed\n")
+        with self.assertRaisesRegex(ValueError, "missing or changed"):
+            completed(folder)
+
+    def test_hardware_lock_prevents_mixing_vgpu_and_a100_measurements(self) -> None:
+        context = {
+            "hardware.gpu_name": "GRID A100X-10C",
+            "hardware.gpu_total_memory_bytes": "10000",
+        }
+        lock_hardware(self.options.output, context)
+        lock_hardware(self.options.output, dict(context))
+        with self.assertRaisesRegex(ValueError, "GPU/runtime changed"):
+            lock_hardware(
+                self.options.output, {**context, "hardware.gpu_name": "A100-SXM4-40GB"}
+            )
+
+    def test_missing_or_mixed_saved_cost_hardware_is_not_normalized(self) -> None:
+        source = self.root / "cost_environment.csv"
+        self.assertEqual(saved_cost_hardware(source), [])
+        save_table(
+            source,
+            [
+                {"hardware.gpu_name": "small", "hardware.gpu_total_memory_bytes": "10"},
+                {"hardware.gpu_name": "large", "hardware.gpu_total_memory_bytes": "40"},
+            ],
+        )
+        self.assertEqual(len(saved_cost_hardware(source)), 2)
+        jobs = {}
+        for method in ("smoothquant", "omniquant", "spinquant"):
+            variant = f"{method}_w8a8"
+            jobs[("smollm2_135m", variant, "quantization_cost")] = {
+                "case": {
+                    "loading_dtype": "float16",
+                    "calibration": {},
+                    "cost_repetitions": 1,
+                    "cost_protocol": "five_models_quantize_v1",
+                    "cost_hardware": [],
+                }
+            }
+        statuses = comparisons(self.template, self.options, jobs)
+        row = next(
+            entry
+            for entry in statuses
+            if entry["model"] == "smollm2_135m" and entry["variant"] == "w8a8"
+        )
+        self.assertEqual(row["status"], "excluded")
+        self.assertEqual(row["reason"], "missing_or_mixed_cost_hardware_metadata")
+
+    def test_mixed_fp32_and_fp16_composites_are_explicitly_excluded(self) -> None:
+        jobs = {}
+        for variant, dtype in (("fp16", "float16"), ("omniquant_w8a8", "float32")):
+            for task in [f"accuracy_{name}" for name in ACCURACY_TASKS] + [
+                "perplexity",
+                "inference",
+            ]:
+                jobs[("qwen25_15b", variant, task)] = {"case": {"loading_dtype": dtype}}
+        statuses = comparisons(self.template, self.options, jobs)
+        selected = [
+            entry
+            for entry in statuses
+            if entry["model"] == "qwen25_15b" and entry["variant"] == "omniquant_w8a8"
+        ]
+        self.assertEqual(len(selected), 2)
+        self.assertTrue(all(entry["status"] == "excluded" for entry in selected))
+
+    def test_real_quality_comparison_uses_all_tasks_and_ppl(self) -> None:
+        records = []
+        for variant, accuracy, ppl in (
+            ("fp16", 0.5, 20.0),
+            ("smoothquant_w8a8", 0.4, 25.0),
+        ):
+            for task in ACCURACY_TASKS:
+                summary = self.root / f"{variant}_{task}.csv"
+                save_table(
+                    summary,
+                    [
+                        {
+                            "model": "smollm2_135m",
+                            "variant": variant,
+                            "dataset": task,
+                            "split": self.template.experiments.accuracy.datasets[
+                                task
+                            ].split,
+                            "protocol_id": "full_saved_models_v1",
+                            "scoring_rule": "sum",
+                            "aggregation": "micro",
+                            "questions": 10,
+                            "accuracy": accuracy,
+                        }
+                    ],
+                )
+                records.append(
+                    {
+                        "case": {"model": "smollm2_135m"},
+                        "kind": "accuracy",
+                        "summary": str(summary),
+                    }
+                )
+            summary = self.root / f"{variant}_ppl.csv"
+            save_table(
+                summary,
+                [
+                    {
+                        "model": "smollm2_135m",
+                        "variant": variant,
+                        "dataset": "wikitext2",
+                        "split": "test",
+                        "protocol_id": "full_saved_models_v1",
+                        "windows": 10,
+                        "scored_tokens": 100,
+                        "log_base": "e",
+                        "aggregation": "token_weighted",
+                        "perplexity": ppl,
+                    }
+                ],
+            )
+            records.append(
+                {
+                    "case": {"model": "smollm2_135m"},
+                    "kind": "perplexity",
+                    "summary": str(summary),
+                }
+            )
+        path = comparison(
+            self.template,
+            self.options.output,
+            "test",
+            "slmq_perf",
+            records,
+            self.options,
+        )
+        with path.open(newline="") as stream:
+            record = next(csv.DictReader(stream))
+        self.assertEqual(record["dataset_count"], "6")
+        self.assertEqual(record["includes_perplexity"], "True")
+        self.assertAlmostEqual(float(record["score"]), 0.8)
+
+    def test_real_inference_and_fixed_width_cost_comparisons(self) -> None:
+        stage = self.template.benchmarks
+        assert (
+            stage is not None
+            and stage.slmq_infer is not None
+            and stage.slmq_quant is not None
+        )
+        records = []
+        for variant in ("fp16", "smoothquant_w8a8"):
+            source = self.root / f"{variant}_inference.csv"
+            values = {
+                "model": "smollm2_135m",
+                "variant": variant,
+                "dataset": "wikitext2",
+                "split": "test",
+                "protocol_id": "full_saved_models_v1",
+                "batch_size": 1,
+                "sequence_length": 128,
+                "warmup_iterations": 10,
+                "measured_iterations": 100,
+                "processed_tokens": 12800,
+                "throughput_aggregation": "mean_iteration",
+                "complete_run": True,
+                "memory_bytes": 1000,
+                "model_size": 10000,
+                "tokens_per_second": 500,
+                "macs_per_call": 10000,
+            }
+            aliases = stage.slmq_infer.columns.model_dump()
+            save_table(source, [{aliases[key]: value for key, value in values.items()}])
+            records.append(
+                {
+                    "case": {"model": "smollm2_135m"},
+                    "kind": "inference",
+                    "summary": str(source),
+                }
+            )
+        result = comparison(
+            self.template,
+            self.options.output,
+            "infer",
+            "slmq_infer",
+            records,
+            self.options,
+        )
+        with result.open(newline="") as stream:
+            row = next(csv.DictReader(stream))
+        self.assertEqual(float(row["score"]), 1.0)
+        records = []
+        for index, method in enumerate(
+            ("smoothquant", "omniquant", "spinquant"), start=1
+        ):
+            variant = f"{method}_w8a8"
+            source = self.root / f"{variant}_cost.csv"
+            values = {
+                "model": "smollm2_135m",
+                "variant": variant,
+                "dataset": "wikitext2",
+                "split": "train",
+                "protocol_id": "five_models_quantize_v1",
+                "repetitions": 1,
+                "complete_run": True,
+                "time_aggregation": "mean",
+                "quantization_seconds": index,
+                "memory_bytes": index * 1000,
+            }
+            aliases = stage.slmq_quant.columns.model_dump()
+            save_table(source, [{aliases[key]: value for key, value in values.items()}])
+            records.append(
+                {
+                    "case": {"model": "smollm2_135m", "variant": variant},
+                    "kind": "quantization_cost",
+                    "summary": str(source),
+                }
+            )
+        result = comparison(
+            self.template,
+            self.options.output,
+            "cost",
+            "slmq_quant",
+            records,
+            self.options,
+        )
+        with result.open(newline="") as stream:
+            rows = list(csv.DictReader(stream))
+        self.assertEqual(len(rows), 3)
+        self.assertTrue(all(row["complete_cohort"] == "True" for row in rows))
+
+
+if __name__ == "__main__":
+    unittest.main()

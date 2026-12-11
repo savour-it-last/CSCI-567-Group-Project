@@ -1,0 +1,202 @@
+# Full experiments using saved checkpoints
+
+`scripts/run_full_experiments.py` evaluates the five exact models recorded by
+`quantize_five_models.py`. The existing directory is
+`/workspace/five_model_quantization` (singular `model`). It reuses:
+
+- `model_revisions.json` and `full_models/<model_key>/` for unquantized baselines;
+- `cases/<model_key>/<variant>/config.yaml` for each actual recipe and loading dtype;
+- `quantized/<model_key>/<variant>/checkpoint/` for native quantized checkpoints;
+- saved quantization-cost CSVs and their environment sidecars;
+- the existing pinned WikiText2 dataset, plus other compatible downloaded datasets.
+
+No model weights are downloaded. Workers restore checkpoints directly; they never
+call the `ensure()` path that can quantize missing artifacts. Missing/incomplete
+checkpoints are reported, not regenerated. The original quantization folders and
+measurements are not overwritten. New evaluation datasets are downloaded once
+under the existing `datasets/` folder and reused on subsequent invocations.
+
+## Default scope
+
+For each of five models, run FP16 plus SmoothQuant/OmniQuant/SpinQuant W8A8/W4A8:
+**35 model/variant cases and 275 jobs**, including saved-cost summaries.
+
+| Experiment | Full-run defaults |
+| --- | --- |
+| ARC-Easy | All test questions |
+| ARC-Challenge | All test questions |
+| PIQA | All validation questions with available labels |
+| MMLU | All test subjects/questions from the `all` subset |
+| HellaSwag | All validation examples with available labels |
+| WikiText2 perplexity | Full test corpus, disjoint 2048-token windows; drop the final incomplete window |
+| Inference | Batch 1, length 128, 10 warmups, 100 measured fixed-input forwards; also save profiling call |
+| Quantization cost | Summarize each existing CSV with its recorded repetition count; do not requantize |
+
+Accuracy is zero-shot answer-choice likelihood using the repository's task-specific
+prompts and preprocessing, with sum/per-character scoring. The context cap is
+2048 tokens; long contexts follow the configured truncation policy. Inference
+measures fixed-input forward throughput, not generated-token throughput.
+
+Full mode removes the smoke record limits. It does not retroactively change the
+saved checkpoints' calibration, optimization, dtype, or quantization repetition
+count. This evaluates the artifacts you actually saved; it is not a claim of an
+identical reproduction of all author protocols. Full accuracy evaluation can be
+long, and logs/CSV records need additional disk space.
+
+## Linux commands
+
+From the repository root, preview checkpoint availability and all planned jobs:
+
+```bash
+bash scripts/run_full_experiments.sh /workspace/five_model_quantization --plan
+```
+
+Planning reads local configs/manifests but performs no network access, writes,
+model loading, or GPU work. Missing checkpoints appear as unavailable cases.
+
+Start the full run, detached so it survives SSH disconnection:
+
+```bash
+bash scripts/run_full_experiments.sh /workspace/five_model_quantization --live-logs
+docker logs -f five-model-full-experiments
+```
+
+The wrapper uses `csci567-quantization:qwen-omni-fp32-buffers` by default.
+Select a different existing image with:
+
+```bash
+FULL_EXPERIMENT_IMAGE=csci567-quantization \
+  bash scripts/run_full_experiments.sh /workspace/five_model_quantization --live-logs
+```
+
+The wrapper mounts only the two runner/helper Python files. No image rebuild is
+needed for the evaluation script. It deliberately keeps the image's own `src/`,
+patched files, and `/opt` quantizer sources intact so a repository mount cannot
+silently replace source fingerprints required by older checkpoints.
+
+Press Ctrl+C in `docker logs -f` to stop watching without stopping the detached job.
+To stop the job itself, use `docker stop five-model-full-experiments`.
+
+## Matching native quantizer sources
+
+Native OmniQuant/SpinQuant manifests include exact patch/source identities. Use
+the matching original image for older checkpoints and the FP32-buffer image for
+the Qwen1.5B retries. The loader's checks remain enabled; this script does not
+pretend that two different patch versions are interchangeable. A mismatch is
+reported in the task log and other cases continue. Do not rebuild over your only
+working old image until existing artifacts have been evaluated.
+
+You can evaluate compatible subsets with different images, reusing the same
+evaluation output directory. For example, assuming the original image supports
+all older artifacts and the buffer image created the Qwen1.5B OmniQuant artifacts:
+
+```bash
+# Run these sequentially; wait for each container to finish.
+FULL_EXPERIMENT_IMAGE=csci567-quantization \
+  bash scripts/run_full_experiments.sh /workspace/five_model_quantization \
+  --variants fp16 smoothquant_w8a8 smoothquant_w4a8 spinquant_w8a8 spinquant_w4a8 \
+  --live-logs
+
+FULL_EXPERIMENT_IMAGE=csci567-quantization \
+  bash scripts/run_full_experiments.sh /workspace/five_model_quantization \
+  --models smollm2_135m qwen25_05b smollm2_360m smollm2_17b \
+  --variants omniquant_w8a8 omniquant_w4a8 --live-logs
+
+FULL_EXPERIMENT_IMAGE=csci567-quantization:qwen-omni-fp32-buffers \
+  bash scripts/run_full_experiments.sh /workspace/five_model_quantization \
+  --models qwen25_15b --variants omniquant_w8a8 omniquant_w4a8 --live-logs
+```
+
+Each invocation updates combined tables/comparisons using all completed jobs in
+the evaluation directory, including jobs from earlier compatible invocations.
+Only one writer should run against an evaluation directory at a time. If your
+checkpoints were created with other images, select those actual matching images;
+the example tags are not a substitute for the manifests' recorded identities.
+
+## Results and restart
+
+```text
+five_model_quantization/
+  full_experiments/
+    protocol.json
+    evaluation_hardware.json
+    summary.json
+    cases/<model_key>/<variant>/
+      accuracy_arc_easy/
+      accuracy_arc_challenge/
+      accuracy_piqa/
+      accuracy_mmlu/
+      accuracy_hellaswag/
+      perplexity/
+      inference/
+      quantization_cost/          # quantized variants only
+        config.yaml
+        request.json
+        pipeline.log
+        summary.csv
+        state.json
+      # Evaluation jobs also save experiment.csv and environment sidecars.
+    tables/
+      accuracy.csv
+      perplexity.csv
+      inference.csv
+      quantization_cost.csv
+      slmq_perf.csv
+      slmq_infer.csv
+      slmq_quant.csv
+    comparisons/
+      status.json
+      <model_key>/<variant>/...
+      <model_key>/w8a8/...
+      <model_key>/w4a8/...
+```
+
+Repeat the same command to skip completed tasks and resume incomplete raw CSVs
+at the pipeline's saved call IDs. Every completed summary has a checksum. A job
+request includes the checkpoint manifest, weight-file sizes/timestamps, and exact
+evaluation configuration. Changed settings/inputs are rejected rather than mixed
+into old results; choose a new `--output-root /data/full_experiments_v2` if needed.
+Keep the `/data` mount stable between invocations. Do not write experiment output
+over the original `cases`, `quantized`, `datasets`, or `full_models` directories.
+
+The first GPU worker locks GPU model, memory capacity, driver, and Torch version.
+Continuing measurements with different recorded hardware/runtime requires a new
+evaluation output root. This avoids mixing the old 10 GB vGPU and the 40 GB A100
+in a single inference experiment.
+
+`summary.json` describes the latest invocation. Combined `tables/` include all
+completed jobs accumulated in this evaluation root. A nonzero exit indicates a
+missing checkpoint, failed dataset/task, or failed comparison. Failures do not
+delete successful jobs. `--live-logs` streams worker output to Docker logs as well
+as the per-job file; without it, starts/completions/errors remain in the main log.
+
+## Comparisons and precision exclusions
+
+The runner uses the existing benchmark implementations for quality retention
+(`slmq_perf`, five accuracy tasks plus inverse PPL), inference (`slmq_infer`), and
+separate W8A8/W4A8 quantization-cost cohorts (`slmq_quant`). Zero baseline accuracy
+produces an explicit undefined value. Missing cohorts remain pending.
+
+Raw tables retain each case's actual `loading_dtype`. An FP32 OmniQuant retry is
+evaluated in FP32, not silently cast to FP16. Its normalized comparisons against
+an FP16 baseline are explicitly excluded. Cost normalization also requires
+matching calibration, loading dtype, repetition/protocol settings, and saved GPU
+hardware metadata across the three methods within a model/width cohort. Missing
+or incompatible context is reported in `comparisons/status.json`; raw measurements
+are still available. An excluded score is not a fabricated zero or a failed model
+experiment. Existing Stage 3 measurements retain their original hardware and
+calibration conditions; full evaluation does not remeasure them.
+
+These quantizers save floating-point simulation artifacts, not packed-integer
+deployments. Their measured latency, storage size, and GPU memory describe these
+implementations; lower configured bit width does not establish integer speedups.
+
+## Validation without model runs
+
+```bash
+python -m unittest scripts.check_full_experiments -v
+```
+
+These offline tests validate scope, saved-config reuse, direct restoration,
+saved-cost summaries, restart safety, and comparison math. They do not establish
+that the full GPU experiment has completed on your instance.
