@@ -159,10 +159,17 @@ into old results; choose a new `--output-root /data/full_experiments_v2` if need
 Keep the `/data` mount stable between invocations. Do not write experiment output
 over the original `cases`, `quantized`, `datasets`, or `full_models` directories.
 
-The first GPU worker locks GPU model, memory capacity, driver, and Torch version.
-Continuing measurements with different recorded hardware/runtime requires a new
-evaluation output root. This avoids mixing the old 10 GB vGPU and the 40 GB A100
-in a single inference experiment.
+The first GPU worker records the original environment in `evaluation_hardware.json`.
+Changes to GPU model, memory capacity, compute capability, or Torch version still
+require a new evaluation output root. A driver-only change logs a warning and
+allows the job to resume; the original environment file is preserved.
+
+Each GPU evaluation attempt appends a timestamped metadata snapshot to its task's
+`hardware_history.jsonl`. The existing `experiment_environment.csv` sidecar records
+the environments associated with actual model calls, including partial resumes.
+Completed jobs are reused without relabelling their hardware. Combined raw tables
+include a JSON `hardware_contexts` column derived from those sidecars (or the saved
+quantization environment for quantization-cost results).
 
 `summary.json` describes the latest invocation. Combined `tables/` include all
 completed jobs accumulated in this evaluation root. A nonzero exit indicates a
@@ -186,6 +193,14 @@ or incompatible context is reported in `comparisons/status.json`; raw measuremen
 are still available. An excluded score is not a fabricated zero or a failed model
 experiment. Existing Stage 3 measurements retain their original hardware and
 calibration conditions; full evaluation does not remeasure them.
+
+Inference normalization additionally requires a single matching evaluation
+environment for the baseline and quantized result, including driver version.
+Mixed-driver, mismatched, or missing environments exclude that composite score
+in `comparisons/status.json`; they do not stop the experiments. A stale aggregate
+composite table is removed when no compatible scores remain. Raw results and
+per-experiment summaries are retained. Quality comparisons retain the existing
+protocol and dtype checks.
 
 These quantizers save floating-point simulation artifacts, not packed-integer
 deployments. Their measured latency, storage size, and GPU memory describe these

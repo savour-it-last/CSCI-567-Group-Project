@@ -113,12 +113,33 @@ def saved_cost_hardware(path: Path) -> list[dict[str, str]]:
 def lock_hardware(output: Path, values: dict[str, Any]) -> None:
     context = {name: values.get(name) for name in HARDWARE_FIELDS}
     path = output / "evaluation_hardware.json"
-    if path.exists() and read_json(path) != context:
-        raise ValueError(
-            "GPU/runtime changed; choose a new evaluation output root instead of mixing measurements"
-        )
+    if path.exists():
+        previous = read_json(path)
+        changed = [
+            name for name in HARDWARE_FIELDS if previous.get(name) != context[name]
+        ]
+        if any(name != "hardware.nvidia_driver" for name in changed):
+            raise ValueError(
+                "GPU/runtime changed; choose a new evaluation output root "
+                "instead of mixing measurements; "
+                f"changed fields: {', '.join(changed)}"
+            )
+        if changed:
+            logging.warning(
+                "NVIDIA driver changed from %s to %s; continuing with per-experiment "
+                "hardware metadata. Original evaluation_hardware.json is preserved.",
+                previous.get("hardware.nvidia_driver"),
+                context["hardware.nvidia_driver"],
+            )
     if not path.exists():
         save_json(path, context)
+
+
+def record_experiment_hardware(folder: Path, values: dict[str, Any]) -> None:
+    """Append attempt metadata without relabelling earlier experiment results."""
+    record = {"attempt_started": utc_now(), "metadata": values}
+    with (folder / "hardware_history.jsonl").open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(record, sort_keys=True) + "\n")
 
 
 def recorded_case(
@@ -441,7 +462,9 @@ def worker(folder: Path) -> None:
         datasets = PipelineRunner(config, ModelDownloader(), DatasetDownloader())
         execution = getattr(config.experiments, kind).execution
         observer = EnvironmentObserver(loading.device, execution.observer)
-        lock_hardware(config.top_level_path, observer.metadata_values())
+        hardware = observer.metadata_values()
+        record_experiment_hardware(folder, hardware)
+        lock_hardware(config.top_level_path, hardware)
         if kind == "accuracy":
             AccuracyPipelineRunner(
                 config, datasets, LikelihoodModelRunner(), observer
@@ -532,6 +555,15 @@ def collect_jobs(output: Path) -> dict[tuple[str, str, str], dict[str, Any]]:
         if completed(folder):
             record = read_json(request)
             record["summary"] = str(folder / "summary.csv")
+            if record["kind"] != "quantization_cost":
+                execution = record["config"]["experiments"][record["kind"]]["execution"]
+                selected = execution["observer"]["files"].get("environment_file")
+                environment = (
+                    output / selected
+                    if selected is not None
+                    else folder / "experiment_environment.csv"
+                )
+                record["evaluation_hardware"] = saved_cost_hardware(environment)
             case = record["case"]
             jobs[(case["model"], case["variant"], record["task"])] = record
     return jobs
@@ -554,6 +586,12 @@ def summarize_tables(
                         "measurement_source": "saved_quantization"
                         if kind == "quantization_cost"
                         else "full_evaluation",
+                        "hardware_contexts": json.dumps(
+                            record["case"].get("cost_hardware", [])
+                            if kind == "quantization_cost"
+                            else record.get("evaluation_hardware", []),
+                            sort_keys=True,
+                        ),
                     }
                 )
         save_table(output / "tables" / f"{kind}.csv", rows)
@@ -654,6 +692,22 @@ def comparisons(
                             status="excluded",
                             reason="loading_dtype_differs_from_fp16_baseline",
                         )
+                    elif kind == "slmq_infer" and (
+                        any(
+                            len(record.get("evaluation_hardware", [])) != 1
+                            for record in records
+                        )
+                        or len(
+                            {
+                                json.dumps(record["evaluation_hardware"], sort_keys=True)
+                                for record in records
+                            }
+                        ) != 1
+                    ):
+                        entry.update(
+                            status="excluded",
+                            reason="missing_mixed_or_different_evaluation_hardware",
+                        )
                     else:
                         try:
                             path = comparison(
@@ -729,7 +783,13 @@ def comparisons(
             if entry["kind"] == kind and entry["status"] == "completed"
             for row in table_rows(Path(entry["output"]))
         ]
-        save_table(options.output / "tables" / f"{kind}.csv", rows)
+        table = options.output / "tables" / f"{kind}.csv"
+        if rows:
+            save_table(table, rows)
+        else:
+            # Do not leave a formerly valid composite table after exclusion.
+            # Its source experiment results and metadata remain untouched.
+            table.unlink(missing_ok=True)
     return statuses
 
 

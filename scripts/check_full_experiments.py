@@ -33,6 +33,7 @@ from scripts.run_full_experiments import (
     lock_protocol,
     main,
     prepare_job,
+    record_experiment_hardware,
     recorded_case,
     save_table,
     saved_cost_hardware,
@@ -300,6 +301,108 @@ class FullExperimentChecks(unittest.TestCase):
             lock_hardware(
                 self.options.output, {**context, "hardware.gpu_name": "A100-SXM4-40GB"}
             )
+
+    def test_driver_change_warns_and_preserves_original_hardware(self) -> None:
+        context = {
+            "hardware.gpu_name": "A100",
+            "hardware.gpu_total_memory_bytes": "40000",
+            "hardware.nvidia_driver": "580.159.03",
+            "software.torch": "2.9.1+cu130",
+        }
+        lock_hardware(self.options.output, context)
+        path = self.options.output / "evaluation_hardware.json"
+        original = path.read_bytes()
+        with self.assertLogs(level="WARNING") as messages:
+            lock_hardware(
+                self.options.output,
+                {**context, "hardware.nvidia_driver": "595.112.07"},
+            )
+        self.assertIn("580.159.03 to 595.112.07", messages.output[0])
+        self.assertEqual(path.read_bytes(), original)
+        with self.assertRaisesRegex(ValueError, "software.torch"):
+            lock_hardware(self.options.output, {**context, "software.torch": "other"})
+
+    def test_experiment_hardware_history_appends_across_driver_changes(self) -> None:
+        folder = self.root / "experiment"
+        folder.mkdir()
+        old = {"hardware.nvidia_driver": "580", "hardware.gpu_name": "A100"}
+        new = {**old, "hardware.nvidia_driver": "595"}
+        record_experiment_hardware(folder, old)
+        path = folder / "hardware_history.jsonl"
+        previous = path.read_bytes()
+        record_experiment_hardware(folder, new)
+        self.assertTrue(path.read_bytes().startswith(previous))
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        self.assertEqual([row["metadata"] for row in rows], [old, new])
+        self.assertTrue(all(row["attempt_started"] for row in rows))
+
+    def test_collected_jobs_use_result_environments_not_latest_attempt(self) -> None:
+        base, metadata = self.config()
+        config = task_config(
+            base, self.options, "smoothquant_w8a8", "inference", "wikitext2"
+        )
+        folder = prepare_job(config, metadata, "inference", "wikitext2")
+        context = {
+            "hardware.gpu_name": "A100",
+            "hardware.gpu_total_memory_bytes": "40000",
+            "hardware.nvidia_driver": "580",
+        }
+        save_table(folder / "experiment_environment.csv", [context, context])
+        record_experiment_hardware(folder, {**context, "hardware.nvidia_driver": "595"})
+        save_table(folder / "summary.csv", [{"result": 1}])
+        save_json(
+            folder / "state.json",
+            {
+                "status": "completed",
+                "summary_sha256": digest_file(folder / "summary.csv"),
+            },
+        )
+        jobs = collect_jobs(self.options.output)
+        contexts = next(iter(jobs.values()))["evaluation_hardware"]
+        self.assertEqual(len(contexts), 1)
+        self.assertEqual(contexts[0]["hardware.nvidia_driver"], "580")
+
+    def test_mixed_driver_inference_is_excluded_and_stale_table_removed(self) -> None:
+        jobs = {}
+        for variant, driver in (("fp16", "580"), ("smoothquant_w8a8", "595")):
+            jobs[("smollm2_135m", variant, "inference")] = {
+                "case": {"loading_dtype": "float16"},
+                "evaluation_hardware": [{"hardware.nvidia_driver": driver}],
+            }
+        stale = self.options.output / "tables/slmq_infer.csv"
+        save_table(stale, [{"outdated": True}])
+        with patch("scripts.run_full_experiments.comparison") as calculate:
+            statuses = comparisons(self.template, self.options, jobs)
+        calculate.assert_not_called()
+        selected = next(
+            row
+            for row in statuses
+            if row["model"] == "smollm2_135m"
+            and row["variant"] == "smoothquant_w8a8"
+            and row["kind"] == "slmq_infer"
+        )
+        self.assertEqual(selected["status"], "excluded")
+        self.assertEqual(
+            selected["reason"], "missing_mixed_or_different_evaluation_hardware"
+        )
+        self.assertFalse(stale.exists())
+
+    def test_same_driver_inference_comparison_still_runs(self) -> None:
+        jobs = {
+            ("smollm2_135m", variant, "inference"): {
+                "case": {"loading_dtype": "float16"},
+                "evaluation_hardware": [{"hardware.nvidia_driver": "595"}],
+            }
+            for variant in ("fp16", "smoothquant_w8a8")
+        }
+        result = self.root / "comparison.csv"
+        save_table(result, [{"score": 100}])
+        with patch(
+            "scripts.run_full_experiments.comparison", return_value=result
+        ) as calculate:
+            comparisons(self.template, self.options, jobs)
+        calculate.assert_called_once()
+        self.assertTrue((self.options.output / "tables/slmq_infer.csv").is_file())
 
     def test_missing_or_mixed_saved_cost_hardware_is_not_normalized(self) -> None:
         source = self.root / "cost_environment.csv"
