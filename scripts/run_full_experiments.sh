@@ -18,6 +18,7 @@ docker_args=(run --rm --ipc=host --user "$(id -u):$(id -g)"
   -e HOME=/tmp -e HF_HOME=/data/hf_cache -e TOKENIZERS_PARALLELISM=false
   -e PYTHONUNBUFFERED=1 -e PYTHONDONTWRITEBYTECODE=1
   --mount "type=bind,source=$models_root,target=/data"
+  --mount "type=bind,source=$repo_root/src/pipeline_runner.py,target=/app/src/pipeline_runner.py,readonly"
   --mount "type=bind,source=$repo_root/scripts/run_full_experiments.py,target=/app/scripts/run_full_experiments.py,readonly"
   --mount "type=bind,source=$repo_root/scripts/quantize_five_models.py,target=/app/scripts/quantize_five_models.py,readonly")
 if [[ "$plan" = false ]]; then

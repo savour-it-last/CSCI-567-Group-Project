@@ -314,6 +314,51 @@ class AccuracyExperimentChecks(unittest.TestCase):
             self.run_pipeline(ScoringFixture(self.path))
         self.assertFalse(self.path.exists())
 
+    def test_hellaswag_repeated_source_ids_resume_without_losing_questions(self) -> None:
+        rows = [
+            {
+                "ctx_a": f"Someone performs action {index}.",
+                "ctx_b": "Then they",
+                "activity_label": "Making tea",
+                "endings": ["add water.", "open the door."],
+                "label": "0",
+                "ind": 180,
+            }
+            for index in range(3)
+        ]
+        DatasetDict({"validation": Dataset.from_list(rows)}).save_to_disk(
+            str(self.root / "datasets/hellaswag")
+        )
+        self.job.dataset = "hellaswag"
+        # This prefix has the same IDs/signature as a legacy partial run.
+        self.run_pipeline(ScoringFixture(self.path))
+        prefix = self.path.read_bytes()
+        self.assertEqual(self.saved()[0]["entry_id"], "180")
+        self.job.record_limit = None
+        with self.assertRaisesRegex(RuntimeError, "synthetic scoring failure"):
+            self.run_pipeline(ScoringFixture(self.path, fail_on=2))
+        self.assertTrue(self.path.read_bytes().startswith(prefix))
+        resumed = ScoringFixture(self.path)
+        self.run_pipeline(resumed)
+        self.assertEqual(len(resumed.calls), 3)
+        saved = self.saved()
+        self.assertEqual(len(saved), 6)
+        self.assertEqual(len({row["call_id"] for row in saved}), 6)
+        self.assertEqual(
+            [row["entry_id"] for row in saved[::2]],
+            ["180", "180:row:1", "180:row:2"],
+        )
+        finished = ScoringFixture(self.path)
+        self.run_pipeline(finished)
+        self.assertEqual(finished.calls, [])
+
+    def test_duplicate_source_ids_still_fail_for_other_datasets(self) -> None:
+        self.rows[1]["id"] = "q1"
+        self.save_dataset(self.rows, "duplicate_ids")
+        self.job.record_limit = None
+        with self.assertRaisesRegex(ValueError, "Duplicate source question ID: q1"):
+            self.run_pipeline(ScoringFixture(self.path))
+
     def test_omitted_limit_means_all_pending_and_zero_is_invalid(self) -> None:
         fields = self.job.model_dump()
         fields.pop("record_limit")

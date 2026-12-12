@@ -439,6 +439,20 @@ class AccuracyPipelineRunner:
                 )
             )
             question_id = entries[0].entry_id
+            if question_id in seen and source.preprocessing == "hellaswag":
+                # HellaSwag's ind identifies a source, not a unique question.
+                # Keep first-occurrence IDs so existing partial CSVs resume;
+                # distinguish later questions by their fingerprinted row order.
+                question_id = f"{question_id}:row:{ordinal}"
+                entries = [
+                    entry.model_copy(
+                        update={
+                            "entry_id": question_id,
+                            "call_id": f"{question_id}:choice:{entry.choice_index}",
+                        }
+                    )
+                    for entry in entries
+                ]
             if question_id in seen:
                 raise ValueError(f"Duplicate source question ID: {question_id}")
             seen.add(question_id)
