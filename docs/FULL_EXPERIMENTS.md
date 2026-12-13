@@ -247,6 +247,23 @@ as the per-job file; without it, starts/completions/errors remain in the main lo
 
 ## Comparisons and precision exclusions
 
+Qwen2.5-1.5B evaluation loads all variants directly in FP32 to avoid overflow in
+eager FP16 attention. This includes the unquantized baseline, SmoothQuant, and
+SpinQuant restores; the existing FP32 OmniQuant cases are unchanged. The `fp16`
+variant key remains the baseline identifier for compatibility with saved jobs,
+but it is not an FP16 evaluation for this model: `loading_dtype` and environment
+metadata report the actual FP32 precision. The saved quantization recipe and
+calibration are unchanged. Other models keep their recorded evaluation dtype.
+NaN/Inf score validation remains enabled. FP32 increases evaluation memory use;
+do not describe Qwen1.5B's measurements as FP16 performance.
+
+Failed tasks already retry automatically on the next invocation, while completed
+compatible tasks are skipped. If evaluation precision or a saved checkpoint has
+changed, first manually move aside only the affected failed task folders under
+`cases/`; their old requests and partial rows cannot be reused with a different
+job identity. Then repeat the original command without any new retry option.
+Keep the original subset root, experiment selection, and protocol lock intact.
+
 The runner uses the existing benchmark implementations for quality retention
 (`slmq_perf`, five accuracy tasks plus inverse PPL), inference (`slmq_infer`), and
 separate W8A8/W4A8 quantization-cost cohorts (`slmq_quant`). Zero baseline accuracy

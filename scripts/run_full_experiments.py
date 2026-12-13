@@ -277,6 +277,17 @@ def recorded_case(
     loading.tokenizer_path = full
     if variant == "fp16":
         loading.dtype, loading.quantized_path = "float16", None
+    if model == "qwen25_15b" and loading.dtype == "float16":
+        # Qwen2 eager attention can overflow Q @ K before the scorer's FP32
+        # log-softmax. Restore/load directly into FP32, including native/fake
+        # quantized models; changing the score dtype after forward is too late.
+        logging.warning(
+            "Evaluating %s/%s in float32 to avoid eager float16 attention NaNs; "
+            "the fp16 baseline key is retained and loading_dtype records float32",
+            model,
+            variant,
+        )
+        loading.dtype = "float32"
     # Keep the recorded WikiText2 source for native checkpoint calibration checks.
     if config.datasets.get("wikitext2") != template.datasets["wikitext2"]:
         raise ValueError(

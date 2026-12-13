@@ -400,8 +400,31 @@ class FullExperimentChecks(unittest.TestCase):
         baseline, _ = recorded_case(self.template, self.options, "qwen25_15b", "fp16")
         assert baseline.model_loading is not None
         self.assertIsNone(baseline.quantization)
-        self.assertEqual(baseline.model_loading.dtype, "float16")
+        self.assertEqual(baseline.model_loading.dtype, "float32")
         self.assertEqual(baseline.models["qwen25_15b"].revision, "a" * 40)
+
+    def test_qwen15b_evaluation_uses_fp32_without_changing_saved_recipes(self) -> None:
+        for variant in VARIANTS:
+            self.publish("qwen25_15b", variant)
+            config, metadata = recorded_case(
+                self.template, self.options, "qwen25_15b", variant
+            )
+            self.assertEqual(config.model_loading.dtype, "float32")
+            self.assertEqual(metadata["loading_dtype"], "float32")
+            if variant != "fp16":
+                saved = PipelineRunner.read_config(
+                    self.inputs / "cases/qwen25_15b" / variant / "config.yaml"
+                )
+                self.assertEqual(config.quantization, saved.quantization)
+                self.assertEqual(
+                    config.datasets["wikitext2"], saved.datasets["wikitext2"]
+                )
+        self.publish("qwen25_05b", "fp16")
+        smaller, metadata = recorded_case(
+            self.template, self.options, "qwen25_05b", "fp16"
+        )
+        self.assertEqual(smaller.model_loading.dtype, "float16")
+        self.assertEqual(metadata["loading_dtype"], "float16")
 
     def test_missing_quantized_artifact_is_rejected_without_any_worker(self) -> None:
         self.publish("smollm2_135m", "spinquant_w8a8")
