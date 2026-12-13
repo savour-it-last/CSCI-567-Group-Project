@@ -25,9 +25,13 @@ dataset_subsets:
   # Our evaluation subset, not a sampling protocol specified by the paper.
   # Run once with --modules dataset_subset after downloading the source datasets.
   # Relative to top_level_path; reuse this artifact for every model and variant.
-  output_path: subsets/accuracy_1000_seed42
+  output_path: datasets_subset
   # Fixed for the whole comparison. Changing seed/settings requires a new output path.
   seed: 42
+  # Added to each sampled row. Preserve original result IDs for later CSV matching.
+  columns:
+    source_index: source_row_index
+    entry_id: source_entry_id
   datasets:
     arc_easy: {split: test, size: 1000}
     arc_challenge: {split: test, size: 1000}

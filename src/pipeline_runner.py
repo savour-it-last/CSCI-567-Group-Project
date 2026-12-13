@@ -47,6 +47,7 @@ from src.experiments.multiple_choice import (
     AccuracyExecutionConfig,
     AccuracyExperiment,
     AccuracyInputValidator,
+    AccuracyQuestionIdentity,
 )
 from src.experiments.perplexity import (
     PerplexityCallResult,
@@ -442,12 +443,10 @@ class AccuracyPipelineRunner:
                     source.preprocessing,
                 )
             )
-            question_id = entries[0].entry_id
-            if question_id in seen and source.preprocessing == "hellaswag":
-                # HellaSwag's ind identifies a source, not a unique question.
-                # Keep first-occurrence IDs so existing partial CSVs resume;
-                # distinguish later questions by their fingerprinted row order.
-                question_id = f"{question_id}:row:{ordinal}"
+            question_id = AccuracyQuestionIdentity.unique(
+                entries[0].entry_id, ordinal, seen, source.preprocessing
+            )
+            if question_id != entries[0].entry_id:
                 entries = [
                     entry.model_copy(
                         update={
@@ -457,9 +456,6 @@ class AccuracyPipelineRunner:
                     )
                     for entry in entries
                 ]
-            if question_id in seen:
-                raise ValueError(f"Duplicate source question ID: {question_id}")
-            seen.add(question_id)
             for entry in entries:
                 if entry.call_id in saved:
                     previous = saved[entry.call_id]

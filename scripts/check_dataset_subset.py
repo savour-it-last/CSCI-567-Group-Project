@@ -7,17 +7,18 @@ import tempfile
 import unittest
 from collections import Counter
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import yaml
 from datasets import Dataset, DatasetDict, load_from_disk
 
 from src.datasets.subset import DatasetSubsetSelector, SubsetSelection
-from src.pipeline_runner import PipelineRunner
+from src.pipeline_runner import AccuracyPipelineRunner, PipelineRunner
 from src.pipelines.dataset_subset import (
     DatasetSubsetConfig,
     DatasetSubsetPipelineRunner,
     SubsetManifest,
+    SubsetTraceColumns,
 )
 
 
@@ -34,6 +35,9 @@ class DatasetSubsetChecks(unittest.TestCase):
         self.config.dataset_subsets = DatasetSubsetConfig(
             output_path=Path("subsets/first"),
             seed=42,
+            columns=SubsetTraceColumns(
+                source_index="source_row_index", entry_id="source_entry_id"
+            ),
             datasets={
                 name: SubsetSelection(
                     split=self.config.experiments.accuracy.datasets[name].split,
@@ -46,11 +50,17 @@ class DatasetSubsetChecks(unittest.TestCase):
         self.rows = [
             {
                 "question": f"Question {index}",
+                "id": f"question-{index}",
                 "choices": ["First", "Second"],
                 "answer": index % 2,
                 "subject": "A" if index < 12 else "B" if index < 20 else "C",
                 # Repeated source IDs must not cause rows to be silently dropped.
                 "ind": index % 3,
+                "ctx_a": f"Someone performs action {index}.",
+                "ctx_b": "Then they",
+                "activity_label": "Making tea",
+                "endings": ["add water.", "open the door."],
+                "label": "0",
                 "nested": {"value": str(index)},
             }
             for index in range(24)
@@ -67,8 +77,7 @@ class DatasetSubsetChecks(unittest.TestCase):
         )
 
     def destination(self, name: str, output: str = "first") -> Path:
-        split = self.config.experiments.accuracy.datasets[name].split
-        return self.root / "subsets" / output / name / split
+        return self.root / "subsets" / output / name
 
     def manifest(self, name: str, output: str = "first") -> SubsetManifest:
         return SubsetManifest.model_validate_json(
@@ -96,18 +105,35 @@ class DatasetSubsetChecks(unittest.TestCase):
                 manifest = self.manifest(name)
                 selected = [row.source_index for row in manifest.rows]
                 split = manifest.selection.split
-                saved = load_from_disk(str(self.destination(name)))[split]
+                loaded = load_from_disk(str(self.destination(name)))
+                assert isinstance(loaded, DatasetDict)
+                saved = loaded[split]
+                raw_saved = saved.remove_columns(
+                    list(manifest.trace_columns.model_dump().values())
+                )
                 self.assertEqual(len(saved), 10)
                 self.assertEqual(len(set(selected)), 10)
                 self.assertEqual(selected, sorted(selected))
-                self.assertEqual(list(saved), [self.rows[index] for index in selected])
+                self.assertEqual(
+                    list(raw_saved), [self.rows[index] for index in selected]
+                )
                 source = load_from_disk(str(self.source_path(name)))[split]
                 self.assertEqual(list(source), self.rows)
                 for ordinal, row in enumerate(manifest.rows):
                     self.assertEqual(
                         row.sha256,
-                        DatasetSubsetPipelineRunner.row_digest(saved[ordinal]),
+                        DatasetSubsetPipelineRunner.row_digest(raw_saved[ordinal]),
                     )
+                    self.assertEqual(
+                        saved[ordinal]["source_row_index"], row.source_index
+                    )
+                    self.assertEqual(saved[ordinal]["source_entry_id"], row.entry_id)
+                    if name in ("mmlu", "piqa"):
+                        self.assertEqual(row.entry_id, str(row.source_index))
+                    elif name != "hellaswag":
+                        self.assertEqual(row.entry_id, f"question-{row.source_index}")
+                self.assertEqual(manifest.random_generator, "random.Random.sample")
+                self.assertTrue(manifest.python_version)
                 if name == "mmlu":
                     self.assertEqual(
                         Counter(row["subject"] for row in saved),
@@ -194,9 +220,83 @@ class DatasetSubsetChecks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "separate from source"):
             DatasetSubsetPipelineRunner(self.config).run()
         settings.output_path = Path("subsets")
-        selection.split = "../../../../escape"
+        self.config.datasets["../../escape"] = self.config.datasets["arc_easy"]
+        self.config.experiments.accuracy.datasets["../../escape"] = (
+            self.config.experiments.accuracy.datasets["arc_easy"]
+        )
+        settings.datasets = {"../../escape": selection}
         with self.assertRaisesRegex(ValueError, "inside output_path"):
             DatasetSubsetPipelineRunner(self.config).run()
+
+    def test_hellaswag_trace_ids_match_full_pipeline_when_first_occurrence_is_absent(
+        self,
+    ) -> None:
+        settings = self.config.dataset_subsets
+        assert settings is not None
+        selection = settings.datasets["hellaswag"]
+        settings.datasets = {"hellaswag": selection}
+        selection.size = 2
+        # Both selected rows repeat ind=1; its first occurrence at row 1 is absent.
+        with patch.object(DatasetSubsetSelector, "select", return_value=[4, 7]):
+            DatasetSubsetPipelineRunner(self.config).run()
+        manifest = self.manifest("hellaswag")
+        self.assertEqual(
+            [row.entry_id for row in manifest.rows], ["1:row:4", "1:row:7"]
+        )
+        execution = self.config.experiments.accuracy.execution
+        assert execution is not None
+        execution.dataset = "hellaswag"
+        execution.record_limit = None
+        source = Dataset.from_list(self.rows)
+        # Only enumerate real pipeline entries: no model/observer calls are made.
+        runner = AccuracyPipelineRunner(self.config, Mock(), Mock(), Mock())
+        entries = list(runner._pending(source, execution, {}, "test-signature"))
+        full_ids = list(dict.fromkeys(entry.entry_id for entry in entries))
+        self.assertEqual(
+            [row.entry_id for row in manifest.rows],
+            [full_ids[index] for index in [4, 7]],
+        )
+
+    def test_trace_column_names_are_configurable_and_cannot_replace_source_data(
+        self,
+    ) -> None:
+        settings = self.config.dataset_subsets
+        assert settings is not None
+        settings.datasets = {"mmlu": settings.datasets["mmlu"]}
+        settings.columns.entry_id = "original_question_id"
+        settings.columns.source_index = "original_position"
+        runner = DatasetSubsetPipelineRunner(self.config)
+        runner.run()
+        loaded = load_from_disk(str(self.destination("mmlu")))
+        assert isinstance(loaded, DatasetDict)
+        row = loaded["test"][0]
+        self.assertEqual(row["original_question_id"], str(row["original_position"]))
+        settings.output_path = Path("subsets/collision")
+        settings.columns.entry_id = "question"
+        with self.assertRaisesRegex(ValueError, "overwrite source columns"):
+            runner.run()
+        settings.columns.entry_id = settings.columns.source_index
+        with self.assertRaisesRegex(ValueError, "distinct nonempty"):
+            runner.run()
+
+    def test_modified_trace_columns_are_rejected(self) -> None:
+        settings = self.config.dataset_subsets
+        assert settings is not None
+        settings.datasets = {"mmlu": settings.datasets["mmlu"]}
+        runner = DatasetSubsetPipelineRunner(self.config)
+        runner.run()
+        manifest = self.manifest("mmlu")
+        loaded = load_from_disk(str(self.destination("mmlu")))
+        assert isinstance(loaded, DatasetDict)
+        subset = (
+            loaded["test"]
+            .remove_columns(settings.columns.entry_id)
+            .add_column(settings.columns.entry_id, ["incorrect-id"] * 10)
+        )
+        tampered = self.root / "tampered"
+        DatasetDict({"test": subset}).save_to_disk(str(tampered))
+        with self.assertRaisesRegex(ValueError, "original source rows"):
+            runner.verify(tampered, Dataset.from_list(self.rows), manifest)
 
     def test_selector_boundaries_and_exact_proportions(self) -> None:
         for size in (0, -1, 25):

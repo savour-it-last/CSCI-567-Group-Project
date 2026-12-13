@@ -43,16 +43,23 @@ python -m unittest scripts.check_dataset_subset -v
 
 `dataset_subsets` in the same YAML sets the seed, output folder, split and size
 per dataset; MMLU additionally stratifies by subject. The example selects 1,000
-questions per dataset with seed 42. Each `<output_path>/<dataset>/<split>/`
+questions per dataset with seed 42. Each `<output_path>/<dataset>/`
 contains a saved Hugging Face DatasetDict and `selection.json` with source
-revision/config, fingerprint, original row positions and selected-row hashes.
-Rows and columns remain unchanged. Matching artifacts warn and skip; changed
+revision/config, fingerprint, original row positions, full-run entry IDs and
+selected-row hashes. It also records the Python version and sampling algorithm.
+The source columns remain unchanged; configurable `source_row_index` (zero-based)
+and `source_entry_id` columns trace each selected question back to the full split
+and its result CSV. Repeated HellaSwag IDs use their original full-split suffix,
+even when the first occurrence is absent from the subset.
+Matching artifacts warn and skip; changed
 settings or invalid artifacts raise instead of overwriting. No LLM is needed.
 
 This stage only prepares subsets. Experiments still read their original datasets;
 subset execution and filtering existing result CSVs are separate follow-up work.
-Original positions are necessary for MMLU/PIQA fallback IDs and repeated HellaSwag
-source IDs; repointing experiments to smaller files alone would change those IDs.
+Subsequent accuracy configs must use `source_entry_id` as their `columns.entry_id`
+and retain the original dataset name and split. Merely repointing to smaller files
+would change MMLU/PIQA fallback IDs and repeated HellaSwag source IDs. The full-sweep
+launcher still needs a configurable subset input path before it can use these files.
 
 ## Required versions
 
