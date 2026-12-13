@@ -314,7 +314,9 @@ class AccuracyExperimentChecks(unittest.TestCase):
             self.run_pipeline(ScoringFixture(self.path))
         self.assertFalse(self.path.exists())
 
-    def test_hellaswag_repeated_source_ids_resume_without_losing_questions(self) -> None:
+    def test_hellaswag_repeated_source_ids_resume_without_losing_questions(
+        self,
+    ) -> None:
         rows = [
             {
                 "ctx_a": f"Someone performs action {index}.",

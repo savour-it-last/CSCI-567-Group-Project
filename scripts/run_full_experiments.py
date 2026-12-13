@@ -699,10 +699,13 @@ def comparisons(
                         )
                         or len(
                             {
-                                json.dumps(record["evaluation_hardware"], sort_keys=True)
+                                json.dumps(
+                                    record["evaluation_hardware"], sort_keys=True
+                                )
                                 for record in records
                             }
-                        ) != 1
+                        )
+                        != 1
                     ):
                         entry.update(
                             status="excluded",

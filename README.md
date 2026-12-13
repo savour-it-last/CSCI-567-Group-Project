@@ -32,6 +32,28 @@ bash scripts/smoke_cuda.sh /absolute/writable/output_folder
 For [all-case model/quantization diagnostics](docs/IMPLEMENTATION.md#one-shot-model-diagnostics),
 prefix that command with `CUDA_SMOKE_DEBUG=1`; build and test output is saved in `tests.log`.
 
+## Fixed accuracy subsets
+
+After downloading the five source datasets, create the shared evaluation subset:
+
+```bash
+python -m src.pipeline_runner --config configs/acquisition.yaml --modules dataset_subset
+python -m unittest scripts.check_dataset_subset -v
+```
+
+`dataset_subsets` in the same YAML sets the seed, output folder, split and size
+per dataset; MMLU additionally stratifies by subject. The example selects 1,000
+questions per dataset with seed 42. Each `<output_path>/<dataset>/<split>/`
+contains a saved Hugging Face DatasetDict and `selection.json` with source
+revision/config, fingerprint, original row positions and selected-row hashes.
+Rows and columns remain unchanged. Matching artifacts warn and skip; changed
+settings or invalid artifacts raise instead of overwriting. No LLM is needed.
+
+This stage only prepares subsets. Experiments still read their original datasets;
+subset execution and filtering existing result CSVs are separate follow-up work.
+Original positions are necessary for MMLU/PIQA fallback IDs and repeated HellaSwag
+source IDs; repointing experiments to smaller files alone would change those IDs.
+
 ## Required versions
 
 Shared image: Python **3.11.14**, Torch **2.9.1/cu130**, CUDA **13.0.2**,

@@ -186,6 +186,10 @@ class PipelineRunner:
             self.download_model()
         if "datasets" in modules:
             self.download_datasets()
+        if "dataset_subset" in modules:
+            from src.pipelines.dataset_subset import DatasetSubsetPipelineRunner
+
+            DatasetSubsetPipelineRunner(self.config).run()
         if "verify" in modules:
             self.validate_inputs()
 
@@ -1323,6 +1327,7 @@ class PipelineCLI:
             for module in (
                 "model",
                 "datasets",
+                "dataset_subset",
                 "verify",
                 "experiment_accuracy",
                 "experiment_perplexity",
