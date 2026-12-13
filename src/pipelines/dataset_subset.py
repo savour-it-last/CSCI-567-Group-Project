@@ -174,6 +174,9 @@ class DatasetSubsetPipelineRunner:
                 staging = Path(temp) / "dataset"
                 subset = (
                     source.select(indices)
+                    # Avoid Datasets writing flattening caches beside read-only
+                    # source Arrow files when provenance columns are added.
+                    .flatten_indices(keep_in_memory=True)
                     .add_column(settings.columns.source_index, indices)
                     .add_column(
                         settings.columns.entry_id,

@@ -199,6 +199,21 @@ class DatasetSubsetChecks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Existing subset differs"):
             runner.run()
 
+    def test_generation_does_not_write_caches_beside_source_data(self) -> None:
+        source_root = self.root / self.config.paths.datasets
+        before = {
+            path.relative_to(source_root): path.read_bytes()
+            for path in source_root.rglob("*")
+            if path.is_file()
+        }
+        DatasetSubsetPipelineRunner(self.config).run()
+        after = {
+            path.relative_to(source_root): path.read_bytes()
+            for path in source_root.rglob("*")
+            if path.is_file()
+        }
+        self.assertEqual(before, after)
+
     def test_failed_write_never_publishes_partial_subset(self) -> None:
         runner = DatasetSubsetPipelineRunner(self.config)
         with (
