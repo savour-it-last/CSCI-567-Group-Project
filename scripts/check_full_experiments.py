@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import yaml
 
@@ -24,6 +24,7 @@ from scripts.run_full_experiments import (
     ACCURACY_TASKS,
     VARIANTS,
     Options,
+    accuracy_subset,
     collect_jobs,
     comparison,
     comparisons,
@@ -155,6 +156,154 @@ class FullExperimentChecks(unittest.TestCase):
         )
         self.assertFalse(self.options.output.exists())
 
+    def publish_accuracy_subsets(self) -> Options:
+        from datasets import Dataset, DatasetDict
+
+        from src.pipelines.dataset_subset import DatasetSubsetPipelineRunner
+
+        config = self.template.model_copy(deep=True)
+        config.top_level_path = self.inputs
+        settings = config.dataset_subsets
+        assert settings is not None
+        for name, selection in settings.datasets.items():
+            selection.size = 3
+            rows = []
+            for index in range(8):
+                row = {
+                    "id": f"question-{index}",
+                    "question": f"Question {index}",
+                    "answerKey": "A",
+                    "answer": 0,
+                    "subject": "math",
+                    "goal": f"Goal {index}",
+                    "sol1": "yes",
+                    "sol2": "no",
+                    "label": "0",
+                    "ind": index % 2,
+                    "ctx_a": f"Someone acts {index}.",
+                    "ctx_b": "Then they",
+                    "activity_label": "Making tea",
+                    "endings": ["add water.", "leave."],
+                    "choices": {"text": ["yes", "no"], "label": ["A", "B"]}
+                    if name.startswith("arc_")
+                    else ["yes", "no", "maybe", "unknown"],
+                }
+                rows.append(row)
+            destination = self.inputs / "datasets" / config.datasets[name].folder
+            DatasetDict({selection.split: Dataset.from_list(rows)}).save_to_disk(
+                str(destination)
+            )
+        DatasetSubsetPipelineRunner(config).run()
+        return replace(
+            self.options,
+            output=self.inputs / "subset_experiments",
+            accuracy_subsets_root=self.inputs / settings.output_path,
+        )
+
+    def test_subset_plan_reuses_all_recipes_and_keeps_full_wikitext(self) -> None:
+        options = self.publish_accuracy_subsets()
+        for name in ACCURACY_TASKS:
+            accuracy_subset(options, self.template, name, verify=True)
+        for model in MODEL_IDS:
+            for variant in VARIANTS:
+                self.publish(model, variant)
+                base, _ = recorded_case(self.template, options, model, variant)
+                self.assertEqual(
+                    base.datasets["wikitext2"], self.template.datasets["wikitext2"]
+                )
+                if variant != "fp16":
+                    saved = PipelineRunner.read_config(
+                        self.inputs / "cases" / model / variant / "config.yaml"
+                    )
+                    self.assertEqual(base.quantization, saved.quantization)
+                for name in ACCURACY_TASKS:
+                    self.assertEqual(
+                        base.datasets[name].folder, options.accuracy_subsets_root / name
+                    )
+                    self.assertEqual(
+                        base.experiments.accuracy.datasets[name].columns.entry_id,
+                        "source_entry_id",
+                    )
+        output = io.StringIO()
+        with (
+            patch.object(
+                sys,
+                "argv",
+                [
+                    "run_full_experiments",
+                    "--models-root",
+                    str(self.inputs),
+                    "--accuracy-subsets-root",
+                    str(options.accuracy_subsets_root),
+                    "--plan",
+                ],
+            ),
+            contextlib.redirect_stdout(output),
+        ):
+            main()
+        report = json.loads(output.getvalue())
+        self.assertEqual(report["output_root"], str(options.output))
+        self.assertEqual(len(report["jobs"]), 275)
+        self.assertTrue(all(case["status"] == "available" for case in report["cases"]))
+        self.assertFalse(options.output.exists())
+
+    def test_subset_accuracy_pipeline_scores_exact_selected_rows_and_resumes(
+        self,
+    ) -> None:
+        from scripts.check_accuracy_experiment import ObserverFixture, ScoringFixture
+        from src.datasets.dataset_downloader import DatasetDownloader
+        from src.factories.benchmarks import benchmark_menu
+        from src.models.base import ModelBundle
+        from src.models.model_downloader import ModelDownloader
+        from src.pipeline_runner import AccuracyPipelineRunner, BenchmarkPipelineRunner
+
+        options = self.publish_accuracy_subsets()
+        self.publish("smollm2_135m", "fp16")
+        base, _ = recorded_case(self.template, options, "smollm2_135m", "fp16")
+        model = MagicMock()
+        model.training = False
+        bundle = ModelBundle(model, MagicMock(), self.root, self.root, "cpu", "float16")
+        for name in ACCURACY_TASKS:
+            config = task_config(base, options, "fp16", "accuracy", name)
+            config.model_loading.device = "cpu"
+            execution = config.experiments.accuracy.execution
+            self.assertEqual(execution.protocol_id, "subset_saved_models_v1")
+            path = options.output / execution.output_file
+            scoring = ScoringFixture(path)
+            pipeline = AccuracyPipelineRunner(
+                config,
+                PipelineRunner(config, ModelDownloader(), DatasetDownloader()),
+                scoring,
+                ObserverFixture().observer,
+            )
+            pipeline.run(bundle)
+            expected_calls = 12 if name == "mmlu" else 6
+            self.assertEqual(len(scoring.calls), expected_calls)
+            BenchmarkPipelineRunner(config, benchmark_menu["accuracy"]).run_accuracy()
+            with path.with_name("summary.csv").open(newline="") as stream:
+                summaries = list(csv.DictReader(stream))
+            self.assertTrue(all(row["questions"] == "3" for row in summaries))
+            pipeline.run(bundle)
+            self.assertEqual(len(scoring.calls), expected_calls)
+
+    def test_subset_identity_rejects_source_changes_and_mixed_resume(self) -> None:
+        options = self.publish_accuracy_subsets()
+        lock_protocol(options, self.template_path, plan=False)
+        with self.assertRaisesRegex(ValueError, "protocol changed"):
+            lock_protocol(
+                replace(options, accuracy_subsets_root=None),
+                self.template_path,
+                plan=False,
+            )
+        manifest_path = options.accuracy_subsets_root / "arc_easy/selection.json"
+        data = json.loads(manifest_path.read_text())
+        data["source"]["revision"] = "different"
+        save_json(manifest_path, data)
+        with self.assertRaisesRegex(ValueError, "Subset source"):
+            accuracy_subset(options, self.template, "arc_easy", verify=True)
+        with self.assertRaisesRegex(ValueError, "protocol changed"):
+            lock_protocol(options, self.template_path, plan=False)
+
     def test_full_limits_and_inference_shape_are_explicit(self) -> None:
         base, _ = self.config()
         for kind, dataset in (
@@ -183,6 +332,63 @@ class FullExperimentChecks(unittest.TestCase):
             set(ACCURACY_TASKS),
             {"arc_easy", "arc_challenge", "piqa", "mmlu", "hellaswag"},
         )
+
+    def test_quality_only_plan_preserves_requested_model_order(self) -> None:
+        models = ("smollm2_17b", "qwen25_15b", "qwen25_05b", "smollm2_135m")
+        for model in models:
+            for variant in VARIANTS:
+                self.publish(model, variant)
+        output = io.StringIO()
+        with (
+            patch.object(
+                sys,
+                "argv",
+                [
+                    "run_full_experiments",
+                    "--models-root",
+                    str(self.inputs),
+                    "--models",
+                    *models,
+                    "--experiments",
+                    "accuracy",
+                    "perplexity",
+                    "--plan",
+                ],
+            ),
+            contextlib.redirect_stdout(output),
+        ):
+            main()
+        report = json.loads(output.getvalue())
+        self.assertEqual(len(report["jobs"]), 168)
+        self.assertEqual(len(report["cases"]), 28)
+        self.assertEqual(
+            list(dict.fromkeys(job["model"] for job in report["jobs"])), list(models)
+        )
+        self.assertEqual(
+            {job["experiment"] for job in report["jobs"]}, {"accuracy", "perplexity"}
+        )
+        self.assertTrue(
+            all(
+                set(job["modules"]).issubset(
+                    {
+                        "experiment_accuracy",
+                        "accuracy",
+                        "experiment_perplexity",
+                        "perplexity",
+                    }
+                )
+                for job in report["jobs"]
+            )
+        )
+        selected = replace(self.options, experiments=("accuracy", "perplexity"))
+        statuses = comparisons(self.template, selected, {})
+        self.assertTrue(all(row["kind"] == "slmq_perf" for row in statuses))
+
+    def test_changing_experiment_selection_requires_separate_results(self) -> None:
+        selected = replace(self.options, experiments=("accuracy", "perplexity"))
+        lock_protocol(selected, self.template_path, plan=False)
+        with self.assertRaisesRegex(ValueError, "protocol changed"):
+            lock_protocol(self.options, self.template_path, plan=False)
 
     def test_saved_fp32_recipe_and_baseline_revision_are_preserved(self) -> None:
         base, metadata = self.config("omniquant_w8a8", "qwen25_15b")

@@ -27,6 +27,7 @@ import yaml
 from scripts.quantize_five_models import MODEL_IDS, REPOSITORY, save_json
 from src.models.config import ModelConfig, PipelineModule, TopLevelConfig
 from src.pipeline_runner import PipelineRunner
+from src.pipelines.dataset_subset import DatasetSubsetPipelineRunner, SubsetManifest
 
 ACCURACY_TASKS = ("arc_easy", "arc_challenge", "piqa", "mmlu", "hellaswag")
 VARIANTS = ("fp16",) + tuple(
@@ -53,6 +54,8 @@ class Options:
     sequence_length: int = 128
     warmups: int = 10
     measurements: int = 100
+    accuracy_subsets_root: Path | None = None
+    experiments: tuple[str, ...] = tuple(STAGES)
 
 
 def digest_file(path: Path) -> str:
@@ -65,6 +68,41 @@ def read_json(path: Path) -> Any:
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def accuracy_subset(
+    options: Options, template: TopLevelConfig, name: str, *, verify: bool = False
+) -> SubsetManifest:
+    """Read a published accuracy subset; never acquire or replace its inputs."""
+    if options.accuracy_subsets_root is None:
+        raise ValueError("An accuracy subset root is required")
+    destination = options.accuracy_subsets_root / name
+    manifest = SubsetManifest.model_validate_json(
+        (destination / "selection.json").read_text(encoding="utf-8")
+    )
+    if (
+        manifest.source != template.datasets[name]
+        or manifest.source_input != template.experiments.accuracy.datasets[name]
+        or manifest.selection.split != manifest.source_input.split
+    ):
+        raise ValueError(f"Subset source or accuracy settings differ: {destination}")
+    if verify:
+        from datasets import DatasetDict, load_from_disk
+
+        source_path = options.models_root / "datasets" / manifest.source.folder
+        loaded = load_from_disk(str(source_path))
+        if not isinstance(loaded, DatasetDict):
+            raise TypeError(f"Expected named source dataset splits: {source_path}")
+        source = loaded[manifest.selection.split]
+        if (
+            source._fingerprint != manifest.source_fingerprint
+            or len(source) != manifest.source_rows
+        ):
+            raise ValueError(
+                f"Subset source fingerprint or size changed: {destination}"
+            )
+        DatasetSubsetPipelineRunner.verify(destination, source, manifest)
+    return manifest
 
 
 def lock_protocol(options: Options, template_path: Path, *, plan: bool) -> None:
@@ -81,6 +119,19 @@ def lock_protocol(options: Options, template_path: Path, *, plan: bool) -> None:
         "measurements": options.measurements,
         "template_sha256": digest_file(template_path),
     }
+    if options.experiments != tuple(STAGES):
+        policy["experiments"] = list(options.experiments)
+    if options.accuracy_subsets_root is not None:
+        policy["version"] = "subset_saved_models_v1"
+        policy["accuracy_subsets"] = {
+            "root": str(options.accuracy_subsets_root),
+            "manifest_sha256": {
+                name: digest_file(
+                    options.accuracy_subsets_root / name / "selection.json"
+                )
+                for name in options.tasks
+            },
+        }
     path = options.output / "protocol.json"
     if path.exists() and read_json(path) != policy:
         raise ValueError(
@@ -237,6 +288,13 @@ def recorded_case(
         deep=True
     )
     config.experiments.inference = template.experiments.inference.model_copy(deep=True)
+    if options.accuracy_subsets_root is not None:
+        for name in options.tasks:
+            subset = accuracy_subset(options, template, name)
+            config.datasets[name].folder = options.accuracy_subsets_root / name
+            config.experiments.accuracy.datasets[
+                name
+            ].columns.entry_id = subset.trace_columns.entry_id
     config.benchmarks = (
         template.benchmarks.model_copy(deep=True) if template.benchmarks else None
     )
@@ -311,7 +369,11 @@ def task_config(
     if execution is None:
         raise ValueError(f"Missing {kind} execution settings")
     execution.variant = variant
-    execution.protocol_id = "full_saved_models_v1"
+    execution.protocol_id = (
+        "subset_saved_models_v1"
+        if options.accuracy_subsets_root is not None
+        else "full_saved_models_v1"
+    )
     execution.output_file = folder / "experiment.csv"
     execution.record_limit = None
     execution.skip_completed_calls = True
@@ -672,6 +734,12 @@ def comparisons(
                 ),
                 ("slmq_infer", ["inference"]),
             ):
+                if kind == "slmq_perf" and not {"accuracy", "perplexity"}.issubset(
+                    options.experiments
+                ):
+                    continue
+                if kind == "slmq_infer" and "inference" not in options.experiments:
+                    continue
                 entry: dict[str, Any] = {
                     "model": model,
                     "variant": variant,
@@ -725,6 +793,8 @@ def comparisons(
                         except Exception as error:
                             entry.update(status="failed", reason=str(error))
                 statuses.append(entry)
+        if "quantization_cost" not in options.experiments:
+            continue
         for bits in (8, 4):
             keys = [
                 (model, f"{method}_w{bits}a8", "quantization_cost")
@@ -801,6 +871,18 @@ def main() -> None:
     parser.add_argument("--models-root", type=Path, default=Path("/data"))
     parser.add_argument("--output-root", type=Path)
     parser.add_argument(
+        "--experiments",
+        nargs="+",
+        choices=list(STAGES),
+        default=list(STAGES),
+        help="Experiment types to run, in order; saved quantization_cost only summarizes existing records",
+    )
+    parser.add_argument(
+        "--accuracy-subsets-root",
+        type=Path,
+        help="Use saved accuracy subsets with selection.json; keep full WikiText2",
+    )
+    parser.add_argument(
         "--base-config", type=Path, default=REPOSITORY / "configs/acquisition.yaml"
     )
     parser.add_argument(
@@ -839,7 +921,10 @@ def main() -> None:
         parser.error("Token lengths must be >=2; warmups >=0; measurements >=1")
     root = args.models_root.resolve()
     output = (
-        args.output_root.resolve() if args.output_root else root / "full_experiments"
+        args.output_root.resolve()
+        if args.output_root
+        else root
+        / ("subset_experiments" if args.accuracy_subsets_root else "full_experiments")
     )
     if not (root / "model_revisions.json").is_file():
         parser.error(
@@ -848,6 +933,11 @@ def main() -> None:
     protected = [
         root / name for name in ("cases", "quantized", "full_models", "datasets")
     ]
+    if args.accuracy_subsets_root is not None:
+        subset_root = args.accuracy_subsets_root.resolve()
+        protected.append(subset_root)
+        if subset_root.is_relative_to(output):
+            parser.error("Subset input must be separate from evaluation output")
     if output == root or any(output.is_relative_to(path) for path in protected):
         parser.error(
             "Evaluation output must be separate from the existing quantization cases and inputs"
@@ -862,6 +952,8 @@ def main() -> None:
         args.sequence_length,
         args.warmups,
         args.measurements,
+        args.accuracy_subsets_root.resolve() if args.accuracy_subsets_root else None,
+        tuple(dict.fromkeys(args.experiments)),
     )
     template = PipelineRunner.read_config(args.base_config)
     lock_protocol(options, args.base_config, plan=args.plan)
@@ -869,15 +961,24 @@ def main() -> None:
         "started": utc_now(),
         "models_root": str(root),
         "output_root": str(output),
+        "experiments": list(options.experiments),
         "cases": [],
         "jobs": [],
-        "quantization": "never run; saved cost records reused",
+        "quantization": "never run; saved checkpoints reused",
     }
     dataset_errors: dict[str, str] = {}
     if not args.plan:
-        for name in (*options.tasks, "wikitext2"):
+        required_datasets = (
+            list(options.tasks) if "accuracy" in options.experiments else []
+        )
+        if any(kind != "quantization_cost" for kind in options.experiments):
+            required_datasets.append("wikitext2")
+        for name in required_datasets:
             try:
-                ensure_dataset(root, name, template)
+                if options.accuracy_subsets_root is not None and name in options.tasks:
+                    accuracy_subset(options, template, name, verify=True)
+                else:
+                    ensure_dataset(root, name, template)
             except Exception as error:
                 dataset_errors[name] = str(error)
                 print(f"DATASET FAILED {name}: {error}", file=sys.stderr, flush=True)
@@ -902,12 +1003,12 @@ def main() -> None:
                     flush=True,
                 )
                 continue
-            tasks = [("accuracy", name) for name in options.tasks] + [
-                ("perplexity", "wikitext2"),
-                ("inference", "wikitext2"),
+            tasks = [
+                (kind, dataset)
+                for kind in options.experiments
+                if kind != "quantization_cost" or variant != "fp16"
+                for dataset in (options.tasks if kind == "accuracy" else ("wikitext2",))
             ]
-            if variant != "fp16":
-                tasks.append(("quantization_cost", "wikitext2"))
             for kind, dataset in tasks:
                 folder: Path | None = None
                 entry = {

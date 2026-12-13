@@ -69,13 +69,81 @@ FULL_EXPERIMENT_IMAGE=csci567-quantization \
   bash scripts/run_full_experiments.sh /workspace/five_model_quantization --live-logs
 ```
 
-The wrapper mounts only the two runner/helper Python files. No image rebuild is
-needed for the evaluation script. It deliberately keeps the image's own `src/`,
-patched files, and `/opt` quantizer sources intact so a repository mount cannot
-silently replace source fingerprints required by older checkpoints.
+The wrapper mounts the runner/helper files, the acquisition config, and the
+accuracy/subset configuration plumbing. No image rebuild is needed for these
+changes. The image's quantizer implementations, patches, and `/opt` sources stay
+intact so saved quantizer source fingerprints are not silently replaced.
 
 Press Ctrl+C in `docker logs -f` to stop watching without stopping the detached job.
 To stop the job itself, use `docker stop five-model-full-experiments`.
+
+## Reusable 1,000-question accuracy subsets
+
+`dataset_subset` in `src.pipeline_runner` creates the five subsets configured in
+`configs/acquisition.yaml`: 1,000 questions each for ARC-Easy, ARC-Challenge, PIQA,
+MMLU, and HellaSwag. The seed is 42; MMLU uses proportional subject stratification.
+It preserves source question IDs, writes a `selection.json` manifest per dataset,
+and verifies existing subsets before reusing them. Source datasets are unchanged.
+
+Generate them once from the already-downloaded datasets, from the Linux repo root:
+
+```bash
+docker run --rm --user "$(id -u):$(id -g)" \
+  -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 \
+  --mount "type=bind,source=$(pwd),target=/app,readonly" \
+  --mount type=bind,source=/workspace/five_model_quantization,target=/data \
+  --entrypoint python csci567-quantization:qwen-omni-fp32-buffers \
+  -c 'from pathlib import Path; from src.pipeline_runner import PipelineRunner; from src.pipelines.dataset_subset import DatasetSubsetPipelineRunner; config = PipelineRunner.read_config(Path("/app/configs/acquisition.yaml")); config.top_level_path = Path("/data"); DatasetSubsetPipelineRunner(config).run()'
+```
+
+This step needs no GPU and writes `/workspace/five_model_quantization/datasets_subset`.
+Only copy subsets from another computer when their source fingerprints match the
+original dataset snapshot on this instance. Fresh downloads can have different
+fingerprints despite using the same pinned revision. In that case, regenerate on
+the instance with the command above; do not edit the manifests to bypass checks.
+
+Preview or evaluate them using the same full experiment runner:
+
+```bash
+bash scripts/run_full_experiments.sh /workspace/five_model_quantization \
+  --accuracy-subsets-root /data/datasets_subset --plan
+
+bash scripts/run_full_experiments.sh /workspace/five_model_quantization \
+  --accuracy-subsets-root /data/datasets_subset \
+  --output-root /data/subset_experiments --live-logs
+
+docker logs -f five-model-full-experiments
+```
+
+The subset option applies only to the five accuracy tasks. Full WikiText2 remains
+in use for perplexity, inference, and saved-checkpoint calibration checks. Saved
+models, quantization recipes, and cost records are reused unchanged. Before GPU
+jobs start, the runner verifies each subset against its original saved source.
+
+The default output with this option is `subset_experiments`, separate from full
+evaluation results. Subset results use protocol `subset_saved_models_v1`; the root
+and manifest hashes are locked in `protocol.json`. Changing subsets or mixing
+full/subset runs in the same output root is rejected. Repeat the same command to
+resume this subset run. These are sampled accuracy results, not full-dataset scores.
+
+To run only accuracy and perplexity, add `--experiments accuracy perplexity`.
+This omits inference jobs, saved quantization-cost summaries, and their composite
+scores. `--models` preserves the order supplied on the command line. For example:
+
+```bash
+bash scripts/run_full_experiments.sh /workspace/five_model_quantization \
+  --accuracy-subsets-root /data/datasets_subset \
+  --output-root /data/quality_subset_experiments \
+  --experiments accuracy perplexity \
+  --models smollm2_17b qwen25_15b qwen25_05b smollm2_135m \
+  --live-logs
+```
+
+These are SmolLM2-1.7B, Qwen2.5-1.5B, Qwen2.5-0.5B, and SmolLM2-135M;
+the saved collection does not contain SmolLM-1.5B or Qwen-1.7B. With all seven
+variants and five accuracy datasets selected, this schedules 28 model/variant
+cases and 168 jobs. Full WikiText2 perplexity remains unchanged. Experiment
+selection is locked per output root; use a new folder when changing it.
 
 ## Matching native quantizer sources
 

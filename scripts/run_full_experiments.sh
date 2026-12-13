@@ -19,6 +19,11 @@ docker_args=(run --rm --ipc=host --user "$(id -u):$(id -g)"
   -e PYTHONUNBUFFERED=1 -e PYTHONDONTWRITEBYTECODE=1
   --mount "type=bind,source=$models_root,target=/data"
   --mount "type=bind,source=$repo_root/src/pipeline_runner.py,target=/app/src/pipeline_runner.py,readonly"
+  --mount "type=bind,source=$repo_root/src/datasets/subset.py,target=/app/src/datasets/subset.py,readonly"
+  --mount "type=bind,source=$repo_root/src/pipelines/dataset_subset.py,target=/app/src/pipelines/dataset_subset.py,readonly"
+  --mount "type=bind,source=$repo_root/src/models/config.py,target=/app/src/models/config.py,readonly"
+  --mount "type=bind,source=$repo_root/src/experiments/multiple_choice.py,target=/app/src/experiments/multiple_choice.py,readonly"
+  --mount "type=bind,source=$repo_root/configs/acquisition.yaml,target=/app/configs/acquisition.yaml,readonly"
   --mount "type=bind,source=$repo_root/scripts/run_full_experiments.py,target=/app/scripts/run_full_experiments.py,readonly"
   --mount "type=bind,source=$repo_root/scripts/quantize_five_models.py,target=/app/scripts/quantize_five_models.py,readonly")
 if [[ "$plan" = false ]]; then
