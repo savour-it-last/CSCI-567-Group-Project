@@ -426,6 +426,34 @@ class FullExperimentChecks(unittest.TestCase):
         self.assertEqual(smaller.model_loading.dtype, "float16")
         self.assertEqual(metadata["loading_dtype"], "float16")
 
+    def test_opt_in_fp16_keeps_quantizer_recipes_and_selects_stable_attention(
+        self,
+    ) -> None:
+        options = replace(self.options, qwen15b_fp16=True)
+        for variant in VARIANTS:
+            self.publish("qwen25_15b", variant)
+            config, metadata = recorded_case(
+                self.template, options, "qwen25_15b", variant
+            )
+            self.assertEqual(config.model_loading.dtype, "float16")
+            self.assertEqual(metadata["loading_dtype"], "float16")
+            self.assertEqual(
+                metadata["fp16_attention_stability"], "fp16_sdpa_or_fp32_qk_v1"
+            )
+            expected = "eager" if variant.startswith("omniquant") else "sdpa"
+            self.assertEqual(config.model_loading.attention_implementation, expected)
+            if variant != "fp16":
+                saved = PipelineRunner.read_config(
+                    self.inputs / "cases/qwen25_15b" / variant / "config.yaml"
+                )
+                self.assertEqual(config.quantization, saved.quantization)
+                self.assertEqual(
+                    config.datasets["wikitext2"], saved.datasets["wikitext2"]
+                )
+        lock_protocol(options, self.template_path, plan=False)
+        with self.assertRaisesRegex(ValueError, "protocol changed"):
+            lock_protocol(self.options, self.template_path, plan=False)
+
     def test_missing_quantized_artifact_is_rejected_without_any_worker(self) -> None:
         self.publish("smollm2_135m", "spinquant_w8a8")
         checkpoint = (

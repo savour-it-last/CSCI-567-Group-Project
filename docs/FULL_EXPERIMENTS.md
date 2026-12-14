@@ -257,6 +257,29 @@ calibration are unchanged. Other models keep their recorded evaluation dtype.
 NaN/Inf score validation remains enabled. FP32 increases evaluation memory use;
 do not describe Qwen1.5B's measurements as FP16 performance.
 
+An opt-in `--qwen15b-fp16` evaluation keeps Qwen1.5B weights and projections in
+FP16. Baseline, SmoothQuant, and SpinQuant use SDPA attention; OmniQuant retains
+its activation quantizers and computes attention Q/K products in FP32 before
+returning attention probabilities to FP16. This avoids FP16 attention-score
+overflow without converting the whole model to FP32. Use a new output root to
+keep these measurements separate from earlier FP32 evaluations:
+
+```bash
+bash scripts/run_full_experiments.sh /workspace/five_model_quantization \
+  --accuracy-subsets-root /data/datasets_subset \
+  --output-root /data/accuracy_perplexity_subset_qwen15b_fp16 \
+  --experiments accuracy perplexity --models qwen25_15b \
+  --qwen15b-fp16 --live-logs
+```
+
+Use the existing subset directory if its name differs from `datasets_subset`.
+The wrapper mounts the updated evaluation code, so no image rebuild is needed.
+Quantizer patches, saved recipes, and checkpoint files are unchanged. A restored
+checkpoint with NaN/Inf weights, including overflow during conversion to FP16,
+is rejected explicitly; stable attention cannot repair those weights. Tiny CPU
+regressions cover the overflow workaround; the actual saved Qwen1.5B checkpoints
+still require validation on your GPU.
+
 Failed tasks already retry automatically on the next invocation, while completed
 compatible tasks are skipped. If evaluation precision or a saved checkpoint has
 changed, first manually move aside only the affected failed task folders under

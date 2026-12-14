@@ -41,6 +41,7 @@ STAGES: dict[str, list[PipelineModule]] = {
     "inference": ["experiment_inference", "inference"],
     "quantization_cost": ["quantization_cost"],
 }
+QWEN15B_FP16_POLICY = "fp16_sdpa_or_fp32_qk_v1"
 
 
 @dataclass(frozen=True)
@@ -56,6 +57,7 @@ class Options:
     measurements: int = 100
     accuracy_subsets_root: Path | None = None
     experiments: tuple[str, ...] = tuple(STAGES)
+    qwen15b_fp16: bool = False
 
 
 def digest_file(path: Path) -> str:
@@ -121,6 +123,8 @@ def lock_protocol(options: Options, template_path: Path, *, plan: bool) -> None:
     }
     if options.experiments != tuple(STAGES):
         policy["experiments"] = list(options.experiments)
+    if options.qwen15b_fp16:
+        policy["qwen15b_precision"] = QWEN15B_FP16_POLICY
     if options.accuracy_subsets_root is not None:
         policy["version"] = "subset_saved_models_v1"
         policy["accuracy_subsets"] = {
@@ -277,7 +281,15 @@ def recorded_case(
     loading.tokenizer_path = full
     if variant == "fp16":
         loading.dtype, loading.quantized_path = "float16", None
-    if model == "qwen25_15b" and loading.dtype == "float16":
+    if model == "qwen25_15b" and options.qwen15b_fp16:
+        loading.dtype = "float16"
+        loading.attention_implementation = (
+            "eager"
+            if config.quantization is not None
+            and config.quantization.method == "omniquant"
+            else "sdpa"
+        )
+    elif model == "qwen25_15b" and loading.dtype == "float16":
         # Qwen2 eager attention can overflow Q @ K before the scorer's FP32
         # log-softmax. Restore/load directly into FP32, including native/fake
         # quantized models; changing the score dtype after forward is too late.
@@ -341,6 +353,8 @@ def recorded_case(
         if manifest
         else [],
     }
+    if model == "qwen25_15b" and options.qwen15b_fp16:
+        metadata["fp16_attention_stability"] = QWEN15B_FP16_POLICY
     return config, metadata
 
 
@@ -529,6 +543,15 @@ def worker(folder: Path) -> None:
                     f"Saved checkpoint required; will not quantize: {checkpoint}"
                 )
             bundle = QuantizationPipelineFactory.create(config).load(checkpoint)
+        precision_policy = request["case"].get("fp16_attention_stability")
+        if precision_policy is not None:
+            if precision_policy != QWEN15B_FP16_POLICY:
+                raise ValueError(
+                    f"Unsupported attention stability policy: {precision_policy}"
+                )
+            from src.model_runners.stable_attention import configure_fp16_attention
+
+            configure_fp16_attention(bundle)
         from src.datasets.dataset_downloader import DatasetDownloader
         from src.models.model_downloader import ModelDownloader
 
@@ -906,6 +929,11 @@ def main() -> None:
         "--datasets", nargs="+", choices=ACCURACY_TASKS, default=list(ACCURACY_TASKS)
     )
     parser.add_argument("--device", default="cuda:0")
+    parser.add_argument(
+        "--qwen15b-fp16",
+        action="store_true",
+        help="Opt in to FP16 Qwen1.5B with stable attention; use a separate output root",
+    )
     parser.add_argument("--accuracy-context", type=int, default=2048)
     parser.add_argument("--ppl-window", type=int, default=2048)
     parser.add_argument("--sequence-length", type=int, default=128)
@@ -965,6 +993,7 @@ def main() -> None:
         args.measurements,
         args.accuracy_subsets_root.resolve() if args.accuracy_subsets_root else None,
         tuple(dict.fromkeys(args.experiments)),
+        args.qwen15b_fp16,
     )
     template = PipelineRunner.read_config(args.base_config)
     lock_protocol(options, args.base_config, plan=args.plan)

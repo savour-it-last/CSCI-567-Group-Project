@@ -19,6 +19,7 @@ docker_args=(run --rm --ipc=host --user "$(id -u):$(id -g)"
   -e PYTHONUNBUFFERED=1 -e PYTHONDONTWRITEBYTECODE=1
   --mount "type=bind,source=$models_root,target=/data"
   --mount "type=bind,source=$repo_root/src/pipeline_runner.py,target=/app/src/pipeline_runner.py,readonly"
+  --mount "type=bind,source=$repo_root/src/model_runners/stable_attention.py,target=/app/src/model_runners/stable_attention.py,readonly"
   --mount "type=bind,source=$repo_root/src/datasets/subset.py,target=/app/src/datasets/subset.py,readonly"
   --mount "type=bind,source=$repo_root/src/pipelines/dataset_subset.py,target=/app/src/pipelines/dataset_subset.py,readonly"
   --mount "type=bind,source=$repo_root/src/models/config.py,target=/app/src/models/config.py,readonly"
