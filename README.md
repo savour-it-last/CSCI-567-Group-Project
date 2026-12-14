@@ -78,6 +78,26 @@ and configuration differences are documented in the
 check does not replace that failed result. This validation does not establish
 full-dataset accuracy or repeatability across quantizer optimization seeds.
 
+## Numerical stability callouts
+
+- **Qwen2.5-1.5B:** historical failures included OmniQuant optimization loss,
+  invalid SmoothQuant checkpoints, and FP16 inference NaNs. Recovery used FP32
+  OmniQuant preparation with lower learning rates, regenerated SmoothQuant
+  checkpoints with SDPA calibration, and stable evaluation attention. The later
+  saved cohort has all 42 accuracy/perplexity jobs completed; the teammate's
+  failure report predates that confirmation.
+- **SmolLM2-360M SmoothQuant W8A8:** the completed adjusted evaluation uses SDPA for both
+  the quantized model and its FP16 baseline. Weights, quantization/calibration,
+  prompts and data stay fixed: five shared 1,000-question accuracy subsets and
+  full WikiText2 perplexity. Original eager results and the failure are retained
+  separately.
+
+These are disclosed implementation adjustments, not remedies specified by the
+paper. Keep the chosen evaluation policy consistent across compared experiments;
+future inference measurements must use it too. Historical quantization costs
+retain their actual preparation settings. See the
+[configuration audit](docs/CONFIGURATION_AUDIT.md) for exact differences and paths.
+
 # Paper: SLMQuant: Benchmarking Small Language Model Quantization for Practical Deployment
 The topic in our course this paper relates to is language modeling. This claim this paper makes is that quantization methods (for improved model efficiency) used for Large Language Models (LLMs) are not effective on Small Language Models (SLMs) due to differences in architecture. The paper introduces SLMQuant as a benchmark to evaluate the effectiveness of quantization on SLMs and applies it with three different quantization techniques on two different SLMs.
 
