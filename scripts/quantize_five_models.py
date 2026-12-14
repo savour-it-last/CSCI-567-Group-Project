@@ -116,6 +116,10 @@ def case_config(
         raise ValueError("Template requires model loading and calibration settings")
     folder = Path("quantized") / key / variant
     loading.device, loading.dtype = settings.device, "float16"
+    if key == "qwen25_15b" and method == "smoothquant":
+        # Eager FP16 Q/K products can overflow during calibration and poison
+        # activation scales, then the saved smoothed weights.
+        loading.attention_implementation = "sdpa"
     if method == "omniquant":
         loading.dtype = (
             "float32" if settings.omniquant_dtype == "float32" else "float16"

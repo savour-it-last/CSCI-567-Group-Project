@@ -134,10 +134,40 @@ class QwenEvaluationPrecisionChecks(unittest.TestCase):
                     calibration_max_length=16,
                     add_special_tokens=False,
                 )
-                original = ModelBundle(
-                    model, MagicMock(), Path("."), Path("."), "cpu", "float16"
+                from transformers import BatchEncoding
+
+                tokenizer = MagicMock(
+                    return_value=BatchEncoding(
+                        {
+                            "input_ids": torch.tensor([[1, 2, 3, 4]]),
+                            "attention_mask": torch.ones((1, 4), dtype=torch.long),
+                        }
+                    )
                 )
-                prepared = SmoothQuantizer(settings).prepare(original).bundle
+                original = ModelBundle(
+                    model, tokenizer, Path("."), Path("."), "cpu", "float16"
+                )
+                # Eager attention poisons the calibration scales before any
+                # smoothing. Reject it without modifying the finite weights.
+                eager = deepcopy(reference).half()
+                with self.assertRaisesRegex(
+                    ValueError, "Non-finite SmoothQuant calibration scales"
+                ):
+                    SmoothQuantizer(settings).quantize(
+                        ModelBundle(
+                            eager, tokenizer, Path("."), Path("."), "cpu", "float16"
+                        ),
+                        ["calibration text"],
+                    )
+                self.assertTrue(
+                    all(torch.isfinite(p).all() for p in eager.parameters())
+                )
+                self.assertTrue(all(not m._forward_hooks for m in eager.modules()))
+                prepared = (
+                    SmoothQuantizer(settings)
+                    .quantize(original, ["calibration text"])
+                    .bundle
+                )
                 state = {
                     name: tensor.clone()
                     for name, tensor in prepared.model.state_dict().items()

@@ -108,6 +108,19 @@ class FiveModelQuantizationChecks(unittest.TestCase):
         self.assertEqual(len(paths), 30)
         self.assertEqual(sum("SmolLM2-" in repo for repo in MODEL_IDS.values()), 3)
 
+    def test_qwen15b_smoothquant_calibrates_with_fp16_sdpa(self) -> None:
+        for bits in WEIGHT_BITS:
+            config = case_config(
+                self.template,
+                self.settings,
+                "qwen25_15b",
+                "a" * 40,
+                "smoothquant",
+                bits,
+            )
+            self.assertEqual(config.model_loading.dtype, "float16")
+            self.assertEqual(config.model_loading.attention_implementation, "sdpa")
+
     def test_plan_is_offline_and_does_not_create_output(self) -> None:
         output = self.root / "must_not_exist"
         result = subprocess.run(

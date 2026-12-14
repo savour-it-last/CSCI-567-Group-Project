@@ -63,6 +63,13 @@ returns a nonzero exit code if any requested case fails.
 Defaults are 128 nonblank WikiText2 training texts, calibration length 512,
 five OmniQuant epochs, and 100 SpinQuant optimization steps. OmniQuant uses
 FP32 optimization (`deactivate_amp: true`), while loading weights as FP16.
+Qwen2.5-1.5B SmoothQuant uses SDPA attention during FP16 calibration to avoid
+overflowing Q/K products contaminating the activation scales. SmoothQuant rejects
+non-finite calibration scales before smoothing, and checks weights after both
+smoothing and quantization before publishing a checkpoint. These checks do not
+repair older invalid checkpoints: move their `cases/<model>/<variant>` and
+`quantized/<model>/<variant>` folders aside before regenerating them. Calibration
+sample counts, bit widths, alpha, and upstream compatibility patches are unchanged.
 These are configurable calibration settings, not a claim of paper reproduction:
 
 ```text
