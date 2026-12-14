@@ -107,3 +107,35 @@ The execution log and machine-readable verification are under
 `/workspace/anair14/smollm360_sdpa_evaluation_20261214/`. The original evaluation
 cohort and its recorded failure remain unchanged; these are the separate adjusted
 perplexity results, not a rerun of the accuracy suite.
+
+The paired accuracy rerun is restricted to SmolLM2-360M `fp16` and
+`smoothquant_w8a8`, both with SDPA. It uses the existing seed-42, 1,000-question
+subsets for each of ARC-Easy, ARC-Challenge, PIQA, MMLU and HellaSwag, retaining
+source question IDs, prompts, scoring and per-call persistence. Other model sizes,
+quantizers and bit settings are excluded. The raw calls and saved-data
+comparisons belong to the separate adjusted cohort, not the original eager
+cohort. The benchmark reuses the completed matched SDPA perplexity pair.
+
+Host output folder:
+`/workspace/five_model_quantization/smollm360_smoothquant_sdpa_full`.
+Resolved configs, the single queue plan and its configuration-change callout:
+`/workspace/anair14/smollm360_smoothquant_sdpa_full_20261214/`.
+The output folder's `status.json` records each job outcome, and `tests.log` points
+to each per-job log. The last stage calculates accuracy retention, perplexity and
+the existing documented SLMQ_perf interpretation only after all accuracy jobs
+succeed. Its result is not labelled as verified author-code reproduction.
+
+The teammate's `QWEN15B_NUMERICAL_FAILURES.md` describes historical recovery:
+invalid saved SmoothQuant weights are different from evaluation-time overflow,
+and changing attention cannot repair an already-invalid checkpoint. Its report
+explicitly predates confirmation of later GPU recovery. The authoritative
+Qwen1.5B backup now contains 42 completed accuracy/perplexity jobs; its saved
+SmoothQuant preparation configs use SDPA. Preserve the historical diagnostic,
+but do not infer that the current rebuilt checkpoints remain invalid from it.
+
+For a selected checkpoint, keep the disclosed evaluation policy fixed across
+accuracy, perplexity and any future inference measurements, with a matched
+baseline. Record each method's actual supported attention path rather than
+bypassing quantized operators to force a backend name. Changing evaluation
+settings does not retroactively change quantization/calibration settings or
+justify relabelling historical quantization-cost measurements.
