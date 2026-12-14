@@ -1,0 +1,154 @@
+# Optional sensitivity check; keep the original failed result unchanged.
+# Focused rerun: existing SmolLM2-360M inputs, no download or calibration.
+# Our numerical workaround: SDPA replaces eager attention. The paper does not
+# specify this backend. FP16 weights, W8A8 recipe and 2048-token windows stay fixed.
+# A fresh output root prevents mixing this execution policy with earlier rows.
+# Matched FP16/SDPA baseline for the separate quantized sensitivity check.
+quantization: null
+top_level_path: /data/smollm360_perplexity_sdpa_baseline
+paths:
+  datasets: /data/datasets
+  full_models: /data/full_models
+run:
+  model: smollm2_360m
+  matrix: null
+  modules:
+  - experiment_perplexity
+  - perplexity
+  datasets:
+  - wikitext2
+models:
+  smollm2_360m:
+    source: HuggingFaceTB/SmolLM2-360M
+    revision: f8027fd0eaeea54caa13c31d31b9fdc459c38b49
+    folder: smollm2_360m
+    allow_patterns:
+    - '*.json'
+    - model*.safetensors
+    - '*.txt'
+    - tokenizer.model
+    - README.md
+datasets:
+  wikitext2:
+    source: Salesforce/wikitext
+    subset: wikitext-2-raw-v1
+    revision: b08601e04326c79dfdd32d625aee71d232d685c3
+    folder: wikitext2
+    data_files: null
+    trust_remote_code: false
+experiments:
+  accuracy:
+    datasets: {}
+    execution: null
+  perplexity:
+    dataset: wikitext2
+    split: test
+    text_column: text
+    execution:
+      variant: fp16
+      protocol_id: subset_saved_models_sdpa_retry_v1
+      output_file: experiment.csv
+      skip_completed_calls: true
+      # Full corpus: include every complete window, including the failed one.
+      record_limit: null
+      window_tokens: 2048
+      remainder: drop
+      text_separator: '
+
+
+        '
+      add_special_tokens: false
+      scoring:
+        max_input_tokens: 2048
+        overflow: error
+        log_probability_dtype: float32
+        use_cache: false
+      observer:
+        synchronize_device: true
+        reset_cuda_peak_memory: true
+        sampling_interval_seconds: 1.0
+        metrics:
+        - cpu_usage
+        - process_memory
+        - process_cpu_time
+        - process_threads
+        - gpu_memory
+        - gpu_utilization
+        - gpu_memory_io
+        - gpu_temperature
+        - gpu_power
+        - gpu_clock
+        unavailable_metrics: record_null
+        metadata:
+          hardware: true
+          model: true
+          software: true
+          source: true
+          resolved_config: true
+          source_commit: null
+          package_versions: all
+          environment_variables:
+          - CUDA_VISIBLE_DEVICES
+          - TOKENIZERS_PARALLELISM
+          - OMP_NUM_THREADS
+          - MKL_NUM_THREADS
+          - CUBLAS_WORKSPACE_CONFIG
+          - PYTORCH_CUDA_ALLOC_CONF
+        files:
+          environment_file: null
+      output_columns:
+        model: model
+        variant: variant
+        dataset: dataset
+        split: split
+        protocol_id: protocol_id
+        call_id: call_id
+        entry_id: entry_id
+        negative_log_likelihood_sum: nll_sum
+        scored_tokens: target_token_count
+  inference:
+    dataset: wikitext2
+    split: test
+    text_column: text
+    execution: null
+  quantization_cost: null
+benchmarks:
+  input_path: .
+  output_path: .
+  skip_existing_outputs: true
+  accuracy: null
+  perplexity:
+    input_files:
+    - experiment.csv
+    output_file: summary.csv
+    columns:
+      model: model
+      variant: variant
+      dataset: dataset
+      split: split
+      protocol_id: protocol_id
+      call_id: call_id
+      entry_id: entry_id
+      negative_log_likelihood_sum: nll_sum
+      scored_tokens: target_token_count
+    params:
+      log_base: e
+      aggregation: token_weighted
+  inference: null
+  quantization_cost: null
+  slmq_perf: null
+  slmq_infer: null
+  slmq_quant: null
+model_loading:
+  quantized_path: null
+  checkpoint_path: /data/full_models/smollm2_360m
+  tokenizer_path: /data/full_models/smollm2_360m
+  device: cuda:0
+  dtype: float16
+  trust_remote_code: false
+  local_files_only: true
+  low_cpu_mem_usage: true
+  use_fast_tokenizer: true
+  use_safetensors: true
+  # Only numerical-backend change from the failed execution.
+  attention_implementation: sdpa
