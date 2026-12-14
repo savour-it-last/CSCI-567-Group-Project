@@ -247,6 +247,10 @@ as the per-job file; without it, starts/completions/errors remain in the main lo
 
 ## Comparisons and precision exclusions
 
+The following describes the available execution policies. The default FP32
+policy is not the authoritative Qwen1.5B accuracy cohort; that cohort uses the
+opt-in FP16 policy below. See [the configuration audit](CONFIGURATION_AUDIT.md).
+
 Qwen2.5-1.5B evaluation loads all variants directly in FP32 to avoid overflow in
 eager FP16 attention. This includes the unquantized baseline, SmoothQuant, and
 SpinQuant restores; the existing FP32 OmniQuant cases are unchanged. The `fp16`
@@ -277,8 +281,9 @@ The wrapper mounts the updated evaluation code, so no image rebuild is needed.
 Quantizer patches, saved recipes, and checkpoint files are unchanged. A restored
 checkpoint with NaN/Inf weights, including overflow during conversion to FP16,
 is rejected explicitly; stable attention cannot repair those weights. Tiny CPU
-regressions cover the overflow workaround; the actual saved Qwen1.5B checkpoints
-still require validation on your GPU.
+regressions cover the overflow workaround. The saved Qwen1.5B FP16 evaluation
+uses this opt-in policy; see [the configuration audit](CONFIGURATION_AUDIT.md)
+for the authoritative result roots and differences between conditions.
 
 Failed tasks already retry automatically on the next invocation, while completed
 compatible tasks are skipped. If evaluation precision or a saved checkpoint has
@@ -323,3 +328,82 @@ python -m unittest scripts.check_full_experiments -v
 These offline tests validate scope, saved-config reuse, direct restoration,
 saved-cost summaries, restart safety, and comparison math. They do not establish
 that the full GPU experiment has completed on your instance.
+
+## SmolLM2-360M SmoothQuant perplexity sensitivity check
+
+This is an optional, separately labelled sensitivity check, not a replacement
+for the original failed evaluation. No default evaluation policy is changed.
+The focused configs reuse the existing checkpoint and WikiText2 inputs. They
+select only perplexity execution and its saved-data benchmark; they do not
+download, calibrate, or regenerate weights. Run inside the pinned GPU image
+with the project configs available and `/workspace/five_model_quantization`
+mounted at `/data`:
+
+```bash
+python -m src.pipeline_runner --config configs/smollm360_perplexity_sdpa_baseline.yaml
+python -m src.pipeline_runner --config configs/smollm360_perplexity_sdpa.yaml
+```
+
+The numerical workaround selects SDPA attention while retaining FP16 execution,
+the W8A8 artifact/recipe, 2,048-token windows, and float32 log probabilities.
+Use the matched SDPA baseline. Both configs write to fresh output roots and a
+distinct protocol ID; earlier eager results are preserved. The paper does not
+specify the attention backend, so disclose this execution-policy choice.
+
+The observed eager failure first produced an infinite output in layer 30's MLP
+down projection. The diagnostic FP32 dot product exceeded FP16 range; disabling
+reduced-precision GEMM reductions did not resolve it. SDPA avoids that failure
+on the validated corpus by changing upstream numerical execution, not by
+expanding the MLP's FP16 range or altering its saved weights.
+
+The opt-in full-input check runs both configs through the production pipeline
+in a separate output directory and verifies every window, the benchmark
+handoff, and an unchanged checkpoint SHA-256:
+
+```bash
+SMOLLM360_TEST_OUTPUT=/absolute/new/test_folder \
+  python -m unittest scripts.check_smoothquant_sdpa -v
+```
+
+Without that variable, config/signature checks run locally. Set
+`SMOOTHQUANT_TEST_ROOT` to the pinned patched source to include the tiny real
+Llama FP16 restoration/SDPA regression. An output directory must be new; tests
+never overwrite earlier results.
+
+## Paper-reported degradation versus our numerical failure
+
+Source: [SLMQuant, Sections 4.1, 5.1 and 6, Tables 1–2](https://arxiv.org/html/2511.13023v1).
+
+The paper evaluates SmolLM-135M and Qwen2.5-0.5B; it does not report a 360M
+experiment. Section 5.1 says “OmniQuant will crash under W4A8 setting,” but the
+tables report finite WikiText perplexities of 448.82 and 1614.49, respectively.
+We therefore interpret this wording as severe predictive-quality degradation;
+it does not establish a runtime NaN/Inf failure. The authors attribute the
+problem to LLM-oriented hyperparameters and clipping/distribution assumptions.
+They report the degraded scores and recommend methods adapted to small models.
+Section 4.1 says they use the original implementations' hyperparameters. The
+paper does not document an FP32 fallback, SDPA switch, overflow recovery, or
+learning-rate adjustment to resolve that issue.
+
+Our separate observation concerns **SmolLM2-360M, SmoothQuant W8A8, FP16 eager
+execution**, during WikiText2 perplexity evaluation. At the 2,048-token window
+`tokens:49152:51200`, the first nonfinite output appeared in
+`model.layers.30.mlp.down_proj`. A diagnostic FP32 dot product was
+approximately -78,869, beyond FP16's finite range of +/-65,504. This establishes
+an execution-precision overflow for this checkpoint/input, not that the model's
+accuracy generally collapsed. Its saved checkpoint tensors were finite.
+Disabling reduced-precision GEMM reductions did not resolve the failure.
+
+The isolated SDPA sensitivity check completed all 148 windows for both the
+matched FP16 baseline and the same saved W8A8 checkpoint, with perplexities
+11.4724 and 11.6770. SDPA changes upstream numerical execution; it does not
+increase FP16 range. Preserve the original failure and keep these results under
+a distinct protocol rather than silently filling the missing original result.
+Any adopted stabilization must be disclosed as our implementation adjustment,
+not a remedy documented by the paper.
+
+**Interpretation limit:** neither their reported 135M OmniQuant degradation nor
+our 360M SmoothQuant overflow supports the statement that their model also
+collapsed at 360M. The model checkpoint, quantizer, bit setting and failure type
+differ. Qwen-specific precision/optimization adjustments must likewise be
+recorded explicitly when comparing conditions.

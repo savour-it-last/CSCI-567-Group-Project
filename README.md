@@ -54,12 +54,10 @@ even when the first occurrence is absent from the subset.
 Matching artifacts warn and skip; changed
 settings or invalid artifacts raise instead of overwriting. No LLM is needed.
 
-This stage only prepares subsets. Experiments still read their original datasets;
-subset execution and filtering existing result CSVs are separate follow-up work.
-Subsequent accuracy configs must use `source_entry_id` as their `columns.entry_id`
-and retain the original dataset name and split. Merely repointing to smaller files
-would change MMLU/PIQA fallback IDs and repeated HellaSwag source IDs. The full-sweep
-launcher still needs a configurable subset input path before it can use these files.
+Experiments read this shared subset when the full-sweep launcher receives
+`--accuracy-subsets-root /data/datasets_subset`. It validates the selection
+manifests and uses `source_entry_id` to preserve full-split question identities.
+See [full experiments](docs/FULL_EXPERIMENTS.md) for saved-checkpoint execution.
 
 ## Required versions
 
@@ -72,11 +70,13 @@ Use the same built image for compared runs. [Environment details](docs/SETUP.md)
 
 ## Not yet ready
 
-Docker/NVIDIA execution, full calibration/datasets and larger-model runs still
-need validation. These floating accuracy backends do not provide packed-integer
-deployment or establish integer speed/storage savings.
-CUDA implementations and the node smoke suite are present, but GPU execution
-has not been tested.
+These floating accuracy backends do not provide packed-integer deployment or
+establish integer speed/storage savings. The saved five-model GPU evaluation
+contains one unresolved original FP16 perplexity failure; numerical adjustments
+and configuration differences are documented in the
+[configuration audit](docs/CONFIGURATION_AUDIT.md). The separate SDPA sensitivity
+check does not replace that failed result. This validation does not establish
+full-dataset accuracy or repeatability across quantizer optimization seeds.
 
 # Paper: SLMQuant: Benchmarking Small Language Model Quantization for Practical Deployment
 The topic in our course this paper relates to is language modeling. This claim this paper makes is that quantization methods (for improved model efficiency) used for Large Language Models (LLMs) are not effective on Small Language Models (SLMs) due to differences in architecture. The paper introduces SLMQuant as a benchmark to evaluate the effectiveness of quantization on SLMs and applies it with three different quantization techniques on two different SLMs.
