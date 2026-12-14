@@ -118,6 +118,7 @@ class FiveModelQuantizationChecks(unittest.TestCase):
                 "smoothquant",
                 bits,
             )
+            assert config.model_loading is not None
             self.assertEqual(config.model_loading.dtype, "float16")
             self.assertEqual(config.model_loading.attention_implementation, "sdpa")
 

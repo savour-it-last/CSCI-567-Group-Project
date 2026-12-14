@@ -202,6 +202,7 @@ class FullExperimentChecks(unittest.TestCase):
 
     def test_subset_plan_reuses_all_recipes_and_keeps_full_wikitext(self) -> None:
         options = self.publish_accuracy_subsets()
+        assert options.accuracy_subsets_root is not None
         for name in ACCURACY_TASKS:
             accuracy_subset(options, self.template, name, verify=True)
         for model in MODEL_IDS:
@@ -242,7 +243,7 @@ class FullExperimentChecks(unittest.TestCase):
         ):
             main()
         report = json.loads(output.getvalue())
-        self.assertEqual(report["output_root"], str(options.output))
+        self.assertEqual(report["output_root"], str(options.output.resolve()))
         self.assertEqual(len(report["jobs"]), 275)
         self.assertTrue(all(case["status"] == "available" for case in report["cases"]))
         self.assertFalse(options.output.exists())
@@ -265,8 +266,10 @@ class FullExperimentChecks(unittest.TestCase):
         bundle = ModelBundle(model, MagicMock(), self.root, self.root, "cpu", "float16")
         for name in ACCURACY_TASKS:
             config = task_config(base, options, "fp16", "accuracy", name)
+            assert config.model_loading is not None
             config.model_loading.device = "cpu"
             execution = config.experiments.accuracy.execution
+            assert execution is not None
             self.assertEqual(execution.protocol_id, "subset_saved_models_v1")
             path = options.output / execution.output_file
             scoring = ScoringFixture(path)
@@ -295,6 +298,7 @@ class FullExperimentChecks(unittest.TestCase):
                 self.template_path,
                 plan=False,
             )
+        assert options.accuracy_subsets_root is not None
         manifest_path = options.accuracy_subsets_root / "arc_easy/selection.json"
         data = json.loads(manifest_path.read_text())
         data["source"]["revision"] = "different"
@@ -409,6 +413,7 @@ class FullExperimentChecks(unittest.TestCase):
             config, metadata = recorded_case(
                 self.template, self.options, "qwen25_15b", variant
             )
+            assert config.model_loading is not None
             self.assertEqual(config.model_loading.dtype, "float32")
             self.assertEqual(metadata["loading_dtype"], "float32")
             if variant != "fp16":
@@ -423,6 +428,7 @@ class FullExperimentChecks(unittest.TestCase):
         smaller, metadata = recorded_case(
             self.template, self.options, "qwen25_05b", "fp16"
         )
+        assert smaller.model_loading is not None
         self.assertEqual(smaller.model_loading.dtype, "float16")
         self.assertEqual(metadata["loading_dtype"], "float16")
 
@@ -435,6 +441,7 @@ class FullExperimentChecks(unittest.TestCase):
             config, metadata = recorded_case(
                 self.template, options, "qwen25_15b", variant
             )
+            assert config.model_loading is not None
             self.assertEqual(config.model_loading.dtype, "float16")
             self.assertEqual(metadata["loading_dtype"], "float16")
             self.assertEqual(

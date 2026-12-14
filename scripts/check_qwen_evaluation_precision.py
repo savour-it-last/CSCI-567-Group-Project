@@ -5,8 +5,9 @@ import os
 import sys
 import unittest
 from copy import deepcopy
+from importlib import import_module
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from unittest.mock import MagicMock
 
 from pydantic import ValidationError
@@ -25,10 +26,11 @@ class QwenEvaluationPrecisionChecks(unittest.TestCase):
     @staticmethod
     def fixture() -> tuple[Any, TokenLikelihoodInput]:
         import torch
-        from transformers import Qwen2Config, Qwen2ForCausalLM
+
+        transformers = import_module("transformers")
 
         torch.manual_seed(31)
-        config = Qwen2Config(
+        config = transformers.Qwen2Config(
             hidden_size=16,
             intermediate_size=32,
             num_hidden_layers=1,
@@ -39,7 +41,7 @@ class QwenEvaluationPrecisionChecks(unittest.TestCase):
             use_sliding_window=False,
         )
         config._attn_implementation = "eager"
-        model = Qwen2ForCausalLM(config).eval()
+        model = transformers.Qwen2ForCausalLM(config).eval()
         # Keep projections finite while their dot product exceeds FP16 range.
         with torch.no_grad():
             for projection in (
@@ -79,10 +81,11 @@ class QwenEvaluationPrecisionChecks(unittest.TestCase):
     @staticmethod
     def sdpa_model(reference: Any) -> Any:
         import torch
-        from transformers import AutoModelForCausalLM
+
+        transformers = import_module("transformers")
 
         config = deepcopy(reference.config)
-        model = AutoModelForCausalLM.from_config(
+        model = transformers.AutoModelForCausalLM.from_config(
             config, torch_dtype=torch.float16, attn_implementation="sdpa"
         ).eval()
         model.load_state_dict(reference.state_dict(), strict=True)
@@ -134,10 +137,10 @@ class QwenEvaluationPrecisionChecks(unittest.TestCase):
                     calibration_max_length=16,
                     add_special_tokens=False,
                 )
-                from transformers import BatchEncoding
+                transformers = import_module("transformers")
 
                 tokenizer = MagicMock(
-                    return_value=BatchEncoding(
+                    return_value=transformers.BatchEncoding(
                         {
                             "input_ids": torch.tensor([[1, 2, 3, 4]]),
                             "attention_mask": torch.ones((1, 4), dtype=torch.long),
@@ -170,7 +173,7 @@ class QwenEvaluationPrecisionChecks(unittest.TestCase):
                 )
                 state = {
                     name: tensor.clone()
-                    for name, tensor in prepared.model.state_dict().items()
+                    for name, tensor in cast(Any, prepared.model).state_dict().items()
                 }
                 restored = SmoothQuantizer(settings).restore(
                     ModelBundle(
@@ -194,13 +197,13 @@ class QwenEvaluationPrecisionChecks(unittest.TestCase):
                 self.assertTrue(
                     all(
                         t.dtype == torch.float16
-                        for n, t in restored.model.state_dict().items()
+                        for n, t in cast(Any, restored.model).state_dict().items()
                         if n.endswith("weight")
                     )
                 )
                 first = next(
                     module
-                    for module in restored.model.modules()
+                    for module in cast(Any, restored.model).modules()
                     if hasattr(module, "weight_bits")
                 )
                 with torch.no_grad():
@@ -236,7 +239,7 @@ class QwenEvaluationPrecisionChecks(unittest.TestCase):
         model.model.layers = torch.nn.ModuleList([Layer()])
         bundle = ModelBundle(model, MagicMock(), Path("."), Path("."), "cpu", "float16")
         configure_fp16_attention(bundle)
-        attention = model.model.layers[0].self_attn
+        attention = cast(Any, model.model.layers[0].self_attn)
         q = torch.full((1, 1, 2, 4), 1000.0, dtype=torch.float16)
         mask = torch.zeros((1, 1, 2, 2), dtype=torch.float16)
         mask[..., 0, 1] = torch.finfo(torch.float16).min
@@ -253,7 +256,10 @@ class QwenEvaluationPrecisionChecks(unittest.TestCase):
         import torch
 
         from src.pipeline_runner import PipelineRunner
-        from src.quantizers.omniquant_cpu import OmniQuantCPUQuantizer
+        from src.quantizers.omniquant_cpu import (
+            OmniQuantCPUConfig,
+            OmniQuantCPUQuantizer,
+        )
 
         sys.path.insert(0, os.environ["OMNIQUANT_TEST_ROOT"])
         self.addCleanup(sys.path.pop, 0)
@@ -262,6 +268,7 @@ class QwenEvaluationPrecisionChecks(unittest.TestCase):
             / "configs/qwen_omniquant_cpu_smoke.yaml"
         )
         reference, request = self.fixture()
+        assert config.run.matrix is not None
         recipe = next(
             case.quantization
             for case in config.run.matrix.cases
@@ -269,6 +276,7 @@ class QwenEvaluationPrecisionChecks(unittest.TestCase):
             and case.quantization.method == "omniquant"
             and case.quantization.settings.weight_bits == 8
         )
+        assert isinstance(recipe, OmniQuantCPUConfig)
         backend = OmniQuantCPUQuantizer(recipe.settings)
         model = backend.construct(deepcopy(reference.config), torch.float16).eval()
         bundle = ModelBundle(model, MagicMock(), Path("."), Path("."), "cpu", "float16")
