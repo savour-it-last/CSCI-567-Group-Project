@@ -20,7 +20,8 @@ Model execution also needs the optional runtime in
 Quantizers additionally use [requirements-quantization.txt](../environment/requirements-quantization.txt)
 and their pinned compatibility sources. The shared `quantization` Docker target
 installs the patched SmoothQuant package and compiles the pinned Hadamard extension;
-OmniQuant/SpinQuant CPU source preparation is an explicit pipeline stage. Installing
+OmniQuant/SpinQuant source preparation is an explicit pipeline stage, and CUDA
+source trees are also prepared in the image at build time. Installing
 only `requirements.txt` does not install a model/quantization runtime.
 
 ```bash
@@ -39,7 +40,19 @@ For Docker, `bash setup.sh` detects the host and installs Docker where supported
 docker build --target quantization -t csci567-quantization .
 ```
 
-Bind a writable results folder and the selected YAML when invoking the image.
+For the complete node smoke, the wrapper builds that image and runs its single
+config through the production pipeline:
+
+```bash
+bash scripts/smoke_cuda.sh /absolute/writable/output_folder
+# Optional config-only inspection; performs no GPU execution:
+python -m scripts.check_cuda_pipeline_real --config configs/all_quantizers_cuda_smoke.yaml --plan
+```
+
+`configs/all_quantizers_cuda_smoke.yaml` selects the models, independent variants,
+record/calibration limits, paths, observation and score settings. Use a fresh
+output folder; all intermediate files are retained. Alternatively, bind a
+writable results folder and selected YAML when invoking the image directly.
 Use the same built image for baseline and quantized comparisons. Docker still
 requires host NVIDIA driver/container-runtime access for GPU work. It does not
 install that driver. CPU presets select CPU explicitly.
@@ -69,8 +82,9 @@ the same image and retain its recorded environment for comparisons.
 
 - The Docker image and actual NVIDIA execution have not been validated on the
   target node. CUDA measurements are not established by CPU tests.
-- OmniQuant/SpinQuant CUDA backends and their node smoke suite are maintained on
-  `feature/cuda_quantization`; they are not part of this branch.
+- CUDA implementations and the Docker node smoke suite are present on this
+  branch, but CUDA kernels, OmniQuant AMP, SpinQuant BF16 learning and real GPU
+  allocator/composite values remain untested until that suite passes.
 - Full calibration, full datasets, long measurement runs and the larger configured
   model need research-scale execution. Tiny CPU checks do not establish conclusions.
 - The selected quantizers evaluate quantization numerics using floating tensors.
@@ -79,4 +93,3 @@ the same image and retain its recorded environment for comparisons.
 
 Validation history and completed checks belong in [Milestones](MILESTONES.md).
 Paper ambiguities and our explicit choices are in [Methodology](METHODOLOGY.md).
-

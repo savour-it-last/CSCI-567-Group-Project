@@ -1,48 +1,29 @@
 import random
+from contextlib import nullcontext
 from dataclasses import replace
 from importlib import import_module
 from typing import Any, Literal, cast
 
-from pydantic import BaseModel, NonNegativeInt, PositiveFloat, PositiveInt
+from pydantic import BaseModel
 
 from src.models.base import LoadedModel, ModelBundle
-from src.models.cpu_quantizer import BaseCPUQuantizer, CPUQuantizationResult
-from src.pipelines.quantizer_source import QuantizerSourceSettings
+from src.models.native_quantizer import BaseNativeQuantizer, NativeQuantizationResult
+from src.quantizers.spinquant import SpinQuantSettings
 from src.quantizers.spinquant_layout import SpinQuantModelLayout
-
-
-class SpinQuantCPUSettings(BaseModel):
-    source: QuantizerSourceSettings
-    weight_bits: Literal[4, 8]
-    activation_bits: Literal[8]
-    weight_symmetric: Literal[False]
-    activation_symmetric: Literal[False]
-    key_bits: Literal[16]
-    value_bits: Literal[16]
-    optimization_steps: PositiveInt
-    learning_rate: PositiveFloat
-    train_batch_size: PositiveInt
-    seed: NonNegativeInt
-    calibration_max_length: PositiveInt
-    add_special_tokens: bool
-    text_separator: str
-    round_to_nearest: Literal[True]
-    weight_clipping: bool
-    # Validated direct upstream arguments; method-owned fields cannot be overridden.
-    ptq_overrides: dict[str, str | int | float | bool]
 
 
 class SpinQuantCPUConfig(BaseModel):
     method: Literal["spinquant"]
     implementation: Literal["cpu"]
-    settings: SpinQuantCPUSettings
+    settings: SpinQuantSettings
 
 
-class SpinQuantCPUQuantizer(BaseCPUQuantizer):
+class SpinQuantCPUQuantizer(BaseNativeQuantizer):
     REVISION = "8f47aa3f00e8662caf1a484153920a07e5281c3a"
     PATCH = "spinquant_cpu.patch"
+    DEVICE_TYPE = "cpu"
 
-    def __init__(self, settings: SpinQuantCPUSettings) -> None:
+    def __init__(self, settings: SpinQuantSettings) -> None:
         self.settings = settings
         if settings.source.revision != self.REVISION:
             raise ValueError("Unsupported SpinQuant revision")
@@ -113,14 +94,29 @@ class SpinQuantCPUQuantizer(BaseCPUQuantizer):
                 layer.fp32_had = self.settings.ptq_overrides.get("fp32_had", False)
         return model
 
-    def convert(self, bundle: ModelBundle, texts: list[str]) -> CPUQuantizationResult:
-        if bundle.device != "cpu":
-            raise ValueError("SpinQuant CPU implementation requires device: cpu")
+    def training_context(self) -> Any:
+        return nullcontext()
+
+    def learning_rate_schedule(self, optimizer: Any) -> Any:
+        return None
+
+    def clip_gradients(self, parameters: list[Any]) -> None:
+        pass
+
+    def convert(
+        self, bundle: ModelBundle, texts: list[str]
+    ) -> NativeQuantizationResult:
+        if bundle.device.split(":")[0] != self.DEVICE_TYPE:
+            raise ValueError(
+                f"SpinQuant implementation requires device: {self.DEVICE_TYPE}"
+            )
         torch = import_module("torch")
         original = cast(Any, bundle.model)
         config = SpinQuantModelLayout.architecture(original.config)
         dtype = next(original.parameters()).dtype
-        training = SpinQuantModelLayout.construct(config, dtype, training=True)
+        training = SpinQuantModelLayout.construct(config, dtype, training=True).to(
+            bundle.device
+        )
         training.load_state_dict(original.state_dict(), strict=True)
         args = self.arguments(weights=False)
         training = import_module("train_utils.main").prepare_model(args, training)
@@ -132,7 +128,9 @@ class SpinQuantCPUQuantizer(BaseCPUQuantizer):
         training.R1 = torch.nn.ParameterDict(
             {
                 "weight": torch.nn.Parameter(
-                    hadamard.random_hadamard_matrix(config.hidden_size, "cpu").float()
+                    hadamard.random_hadamard_matrix(
+                        config.hidden_size, bundle.device
+                    ).float()
                 )
             }
         )
@@ -141,7 +139,8 @@ class SpinQuantCPUQuantizer(BaseCPUQuantizer):
                 {
                     "weight": torch.nn.Parameter(
                         hadamard.random_hadamard_matrix(
-                            config.hidden_size // config.num_attention_heads, "cpu"
+                            config.hidden_size // config.num_attention_heads,
+                            bundle.device,
                         ).float()
                     )
                 }
@@ -154,7 +153,7 @@ class SpinQuantCPUQuantizer(BaseCPUQuantizer):
             self.settings.text_separator.join(texts),
             return_tensors="pt",
             add_special_tokens=self.settings.add_special_tokens,
-        ).input_ids
+        ).input_ids.to(bundle.device)
         length = self.settings.calibration_max_length
         if tokens.shape[1] < length:
             raise ValueError("Calibration text is shorter than the configured window")
@@ -166,6 +165,7 @@ class SpinQuantCPUQuantizer(BaseCPUQuantizer):
         optimizer = import_module("train_utils.optimizer").SGDG(
             parameters, lr=self.settings.learning_rate, stiefel=True
         )
+        scheduler = self.learning_rate_schedule(optimizer)
         losses = []
         training.train()
         for step in range(self.settings.optimization_steps):
@@ -178,7 +178,8 @@ class SpinQuantCPUQuantizer(BaseCPUQuantizer):
                 ]
             )
             optimizer.zero_grad()
-            loss = training(input_ids=batch, labels=batch, use_cache=False).loss
+            with self.training_context():
+                loss = training(input_ids=batch, labels=batch, use_cache=False).loss
             if not torch.isfinite(loss):
                 raise FloatingPointError("SpinQuant rotation loss is nonfinite")
             loss.backward()
@@ -187,7 +188,10 @@ class SpinQuantCPUQuantizer(BaseCPUQuantizer):
                 for parameter in parameters
             ):
                 raise FloatingPointError("Missing or nonfinite rotation gradient")
+            self.clip_gradients(parameters)
             optimizer.step()
+            if scheduler is not None:
+                scheduler.step()
             losses.append(float(loss.detach()))
         changed = sum(
             not torch.equal(parameter, before)
@@ -202,8 +206,10 @@ class SpinQuantCPUQuantizer(BaseCPUQuantizer):
                 for index, layer in enumerate(training.model.layers)
             },
         }
-        del training, optimizer, parameters, initial, loss
-        model = SpinQuantModelLayout.construct(config, dtype, training=False)
+        del training, optimizer, scheduler, parameters, initial, loss
+        model = SpinQuantModelLayout.construct(config, dtype, training=False).to(
+            bundle.device
+        )
         # Load the complete HF state, including a cloned tied lm_head. Loading an
         # untied config directly from safetensors would leave that head random.
         model.load_state_dict(original.state_dict(), strict=True)
@@ -212,7 +218,7 @@ class SpinQuantCPUQuantizer(BaseCPUQuantizer):
         args.optimized_rotation_path = "in_memory"
         args.optimized_rotations = rotations
         model = import_module("eval_utils.main").ptq_model(args, model)
-        model.eval()
+        model.to(bundle.device).eval()
         converted = tuple(
             name
             for name, _ in import_module("utils.quant_utils")
@@ -220,7 +226,7 @@ class SpinQuantCPUQuantizer(BaseCPUQuantizer):
             .items()
             if name.startswith("model.layers.")
         )
-        return CPUQuantizationResult(
+        return NativeQuantizationResult(
             replace(bundle, model=cast(LoadedModel, model)),
             {
                 "rotations": rotations,

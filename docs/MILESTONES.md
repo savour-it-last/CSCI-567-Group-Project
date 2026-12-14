@@ -96,6 +96,33 @@ syntax checks. Per-commit messages record the earlier check counts and scope.
 - Full calibration, complete datasets, long measurement protocols and larger models.
 - Packed-integer deployment, integer-kernel acceleration or integer storage savings.
 
-CUDA work is isolated on its own feature branch. Its implementation/check history
-belongs here when that branch is incorporated; its presence does not retroactively
-turn a CPU check into a GPU validation.
+CUDA work is isolated on its own feature branch. The history below describes that
+unmerged implementation; it does not turn CPU checks into GPU validation.
+
+
+## CUDA implementation branch
+
+CPU quantization/scoring and the CPU proxy follow-up were merged into `main`
+before `feature/cuda_quantization` was created.
+
+| Commit | Implementation |
+| --- | --- |
+| `593612b` | OmniQuant CUDA object/patch and shared native artifact boundary |
+| `69865d7` | SpinQuant CUDA object, compiled Hadamard use and explicit training policy |
+| `5501822` | Common Docker source preparation and full production-CLI node smoke suite |
+
+Pinned CUDA patches applied cleanly to fresh source checkouts. Qwen wrapper algebra
+with the OmniQuant CUDA patch passed on CPU. Real CPU-only Torch rejected a CUDA
+request before model loading. New pretrained Qwen CPU regressions passed for both
+native methods through the shared code: conversion, native save/reload, one
+question/window, inference and all four summaries.
+
+The branch's final code checks passed 151 tests, Ruff lint/format, strict mypy on
+101 source files and shell syntax. Config-only smoke checks verified model/variant
+paths, baseline pairing, separate width cohorts and rejection of CPU proxies.
+They explicitly performed no GPU execution.
+
+Docker builds/runs, compiled CUDA kernels, OmniQuant AMP, SpinQuant BF16 learning,
+actual GPU allocator values and node compatibility remain untested. The node
+smoke suite is prepared for the user to run once hardware is available. The CUDA
+branch is not GPU-validated or merged on the strength of these local checks.

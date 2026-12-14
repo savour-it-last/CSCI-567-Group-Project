@@ -13,11 +13,20 @@ from src.benchmarks.slmq_quant import QuantizationScoreConfig
 from src.datasets.datasets import DatasetConfig
 from src.experiments.experiments import ExperimentsConfig
 from src.models.model_loader import ModelLoadingConfig
+from src.pipelines.dataset_subset import DatasetSubsetConfig
 from src.quantizers.omniquant_cpu import OmniQuantCPUConfig
+from src.quantizers.omniquant_cuda import OmniQuantCUDAConfig
 from src.quantizers.smoothquant import SmoothQuantConfig
 from src.quantizers.spinquant_cpu import SpinQuantCPUConfig
+from src.quantizers.spinquant_cuda import SpinQuantCUDAConfig
 
-QuantizationRecipe = SmoothQuantConfig | SpinQuantCPUConfig | OmniQuantCPUConfig
+QuantizationRecipe = (
+    SmoothQuantConfig
+    | SpinQuantCPUConfig
+    | OmniQuantCPUConfig
+    | OmniQuantCUDAConfig
+    | SpinQuantCUDAConfig
+)
 
 
 class QuantizationCase(BaseModel):
@@ -48,6 +57,7 @@ PipelineModule = Literal[
     "load",
     "quantize",
     "datasets",
+    "dataset_subset",
     "verify",
     "experiment_accuracy",
     "experiment_perplexity",
@@ -84,6 +94,7 @@ class BenchmarkConfig(BaseModel):
 
 
 class TopLevelConfig(BaseModel):
+    dataset_subsets: DatasetSubsetConfig | None = None
     quantization: QuantizationRecipe | None = None
     top_level_path: Path
     paths: PathsConfig

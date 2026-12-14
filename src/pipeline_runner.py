@@ -47,6 +47,7 @@ from src.experiments.multiple_choice import (
     AccuracyExecutionConfig,
     AccuracyExperiment,
     AccuracyInputValidator,
+    AccuracyQuestionIdentity,
 )
 from src.experiments.perplexity import (
     PerplexityCallResult,
@@ -186,6 +187,10 @@ class PipelineRunner:
             self.download_model()
         if "datasets" in modules:
             self.download_datasets()
+        if "dataset_subset" in modules:
+            from src.pipelines.dataset_subset import DatasetSubsetPipelineRunner
+
+            DatasetSubsetPipelineRunner(self.config).run()
         if "verify" in modules:
             self.validate_inputs()
 
@@ -438,10 +443,19 @@ class AccuracyPipelineRunner:
                     source.preprocessing,
                 )
             )
-            question_id = entries[0].entry_id
-            if question_id in seen:
-                raise ValueError(f"Duplicate source question ID: {question_id}")
-            seen.add(question_id)
+            question_id = AccuracyQuestionIdentity.unique(
+                entries[0].entry_id, ordinal, seen, source.preprocessing
+            )
+            if question_id != entries[0].entry_id:
+                entries = [
+                    entry.model_copy(
+                        update={
+                            "entry_id": question_id,
+                            "call_id": f"{question_id}:choice:{entry.choice_index}",
+                        }
+                    )
+                    for entry in entries
+                ]
             for entry in entries:
                 if entry.call_id in saved:
                     previous = saved[entry.call_id]
@@ -1309,6 +1323,7 @@ class PipelineCLI:
             for module in (
                 "model",
                 "datasets",
+                "dataset_subset",
                 "verify",
                 "experiment_accuracy",
                 "experiment_perplexity",

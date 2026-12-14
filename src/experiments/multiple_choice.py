@@ -183,6 +183,37 @@ class AccuracyCallResult(AccuracyRecord):
     is_greedy: bool
 
 
+class AccuracyQuestionIdentity:
+    """Keep full-run question IDs identical when preparing reusable subsets."""
+
+    @staticmethod
+    def read(row: Mapping[str, object], ordinal: int, column: str | None) -> str:
+        value = RowUtils.read_column(row, column) if column is not None else ordinal
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (str, int))
+            or not str(value)
+        ):
+            raise ValueError("Configured entry ID must be a nonempty string or integer")
+        return str(value)
+
+    @staticmethod
+    def unique(
+        entry_id: str,
+        ordinal: int,
+        seen: set[str],
+        preprocessing: Literal["none", "hellaswag"],
+    ) -> str:
+        # HellaSwag ind identifies a source, not a unique question. Preserve
+        # legacy first-occurrence IDs and disambiguate repeats by full row order.
+        if entry_id in seen and preprocessing == "hellaswag":
+            entry_id = f"{entry_id}:row:{ordinal}"
+        if entry_id in seen:
+            raise ValueError(f"Duplicate source question ID: {entry_id}")
+        seen.add(entry_id)
+        return entry_id
+
+
 class AccuracyEntryBuilder:
     @staticmethod
     def choices(
@@ -198,17 +229,7 @@ class AccuracyEntryBuilder:
         parsed = AccuracyInputValidator.parse(row, columns)
         if preprocessing == "hellaswag":
             parsed = HellaSwagPreprocessor.process(row, parsed, columns)
-        entry_id = (
-            RowUtils.read_column(row, columns.entry_id)
-            if columns.entry_id is not None
-            else ordinal
-        )
-        if (
-            isinstance(entry_id, bool)
-            or not isinstance(entry_id, (str, int))
-            or not str(entry_id)
-        ):
-            raise ValueError("Configured entry ID must be a nonempty string or integer")
+        entry_id = AccuracyQuestionIdentity.read(row, ordinal, columns.entry_id)
         category = (
             RowUtils.read_column(row, columns.category)
             if columns.category is not None

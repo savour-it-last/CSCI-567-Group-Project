@@ -76,6 +76,10 @@ COPY src/ src/
 COPY base.py .
 COPY configs/ configs/
 COPY scripts/ scripts/
+# Bake pinned compatibility sources into the same image; preparation installs no packages.
+RUN python -m scripts.prepare_quantizer_source --config configs/omniquant_cuda_smoke.yaml \
+    && python -m scripts.prepare_quantizer_source --config configs/spinquant_cuda_smoke.yaml
+ENV TOKENIZERS_PARALLELISM=false
 ARG SOURCE_COMMIT=unknown
 ENV PROJECT_SOURCE_COMMIT=${SOURCE_COMMIT}
 ENTRYPOINT ["python", "-m", "src.pipeline_runner"]

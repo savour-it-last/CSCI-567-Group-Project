@@ -21,6 +21,25 @@ run:
   # This does not trigger another experiment. Add arc_challenge to download it.
   datasets: [arc_easy, wikitext2]
 
+dataset_subsets:
+  # Our evaluation subset, not a sampling protocol specified by the paper.
+  # Run once with --modules dataset_subset after downloading the source datasets.
+  # Relative to top_level_path; reuse this artifact for every model and variant.
+  output_path: datasets_subset
+  # Fixed for the whole comparison. Changing seed/settings requires a new output path.
+  seed: 42
+  # Added to each sampled row. Preserve original result IDs for later CSV matching.
+  columns:
+    source_index: source_row_index
+    entry_id: source_entry_id
+  datasets:
+    arc_easy: {split: test, size: 1000}
+    arc_challenge: {split: test, size: 1000}
+    piqa: {split: validation, size: 1000}
+    # Preserve subject proportions rather than taking the first 1000 questions.
+    mmlu: {split: test, size: 1000, stratify_column: subject}
+    hellaswag: {split: validation, size: 1000}
+
 # Shared by SmolLM and Qwen HF checkpoints; model architecture comes from config.json.
 model_loading:
   # Our selection: null = full baseline; a folder = saved SmoothQuant artifact.

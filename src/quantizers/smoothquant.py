@@ -55,6 +55,24 @@ class SmoothQuantizer:
         self.settings = settings
 
     @staticmethod
+    def _validate_finite_weights(model: Any, phase: str) -> None:
+        torch = import_module("torch")
+        invalid = [
+            name
+            for name, tensor in model.state_dict().items()
+            if (name.endswith("weight") or name.endswith("bias"))
+            and tensor.is_floating_point()
+            and not bool(torch.isfinite(tensor).all().item())
+        ]
+        if invalid:
+            raise ValueError(
+                f"Non-finite SmoothQuant weights/biases {phase}: "
+                + ", ".join(invalid[:8])
+                + ". Check calibration attention and numeric range; "
+                "the checkpoint will not be saved."
+            )
+
+    @staticmethod
     def _validate(model: Any) -> None:
         SmoothQuantSource.validate()
         if model.config.model_type not in {"llama", "qwen2"}:
@@ -142,8 +160,25 @@ class SmoothQuantizer:
         finally:
             for hook in hooks:
                 hook.remove()
+        invalid = [
+            name
+            for name, scale in scales.items()
+            if not bool(torch.isfinite(scale).all().item())
+        ]
+        if invalid:
+            raise ValueError(
+                "Non-finite SmoothQuant calibration scales: "
+                + ", ".join(invalid[:8])
+                + ". FP16 Qwen attention may overflow; use SDPA for calibration. "
+                "Smoothing and checkpoint saving were not performed."
+            )
         smooth.smooth_lm(model, scales, alpha=self.settings.alpha)
-        return self.prepare(bundle)
+        self._validate_finite_weights(model, "after smoothing")
+        result = self.prepare(bundle)
+        self._validate_finite_weights(
+            cast(Any, result.bundle.model), "after conversion"
+        )
+        return result
 
     def restore(
         self, bundle: ModelBundle, state: Mapping[str, Any], layers: tuple[str, ...]

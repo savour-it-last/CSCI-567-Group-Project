@@ -23,6 +23,42 @@ bash scripts/run.sh --config configs/acquisition.yaml --modules model datasets v
 One YAML controls the run. `--modules` overrides its selected stages. Model and
 quantization execution need the optional runtime; see [setup](docs/SETUP.md).
 
+On the Linux NVIDIA node, build and run the Docker smoke suite:
+
+```bash
+bash scripts/smoke_cuda.sh /absolute/writable/output_folder
+```
+
+For [all-case model/quantization diagnostics](docs/IMPLEMENTATION.md#one-shot-model-diagnostics),
+prefix that command with `CUDA_SMOKE_DEBUG=1`; build and test output is saved in `tests.log`.
+
+## Fixed accuracy subsets
+
+After downloading the five source datasets, create the shared evaluation subset:
+
+```bash
+python -m src.pipeline_runner --config configs/acquisition.yaml --modules dataset_subset
+python -m unittest scripts.check_dataset_subset -v
+```
+
+`dataset_subsets` in the same YAML sets the seed, output folder, split and size
+per dataset; MMLU additionally stratifies by subject. The example selects 1,000
+questions per dataset with seed 42. Each `<output_path>/<dataset>/`
+contains a saved Hugging Face DatasetDict and `selection.json` with source
+revision/config, fingerprint, original row positions, full-run entry IDs and
+selected-row hashes. It also records the Python version and sampling algorithm.
+The source columns remain unchanged; configurable `source_row_index` (zero-based)
+and `source_entry_id` columns trace each selected question back to the full split
+and its result CSV. Repeated HellaSwag IDs use their original full-split suffix,
+even when the first occurrence is absent from the subset.
+Matching artifacts warn and skip; changed
+settings or invalid artifacts raise instead of overwriting. No LLM is needed.
+
+Experiments read this shared subset when the full-sweep launcher receives
+`--accuracy-subsets-root /data/datasets_subset`. It validates the selection
+manifests and uses `source_entry_id` to preserve full-split question identities.
+See [full experiments](docs/FULL_EXPERIMENTS.md) for saved-checkpoint execution.
+
 ## Required versions
 
 Shared image: Python **3.11.14**, Torch **2.9.1/cu130**, CUDA **13.0.2**,
@@ -34,11 +70,13 @@ Use the same built image for compared runs. [Environment details](docs/SETUP.md)
 
 ## Not yet ready
 
-Docker/NVIDIA execution, full calibration/datasets and larger-model runs still
-need validation. These floating accuracy backends do not provide packed-integer
-deployment or establish integer speed/storage savings.
-The OmniQuant/SpinQuant CUDA implementations and node suite are on the separate
-`feature/cuda_quantization` branch.
+These floating accuracy backends do not provide packed-integer deployment or
+establish integer speed/storage savings. The saved five-model GPU evaluation
+contains one unresolved original FP16 perplexity failure; numerical adjustments
+and configuration differences are documented in the
+[configuration audit](docs/CONFIGURATION_AUDIT.md). The separate SDPA sensitivity
+check does not replace that failed result. This validation does not establish
+full-dataset accuracy or repeatability across quantizer optimization seeds.
 
 # Paper: SLMQuant: Benchmarking Small Language Model Quantization for Practical Deployment
 The topic in our course this paper relates to is language modeling. This claim this paper makes is that quantization methods (for improved model efficiency) used for Large Language Models (LLMs) are not effective on Small Language Models (SLMs) due to differences in architecture. The paper introduces SLMQuant as a benchmark to evaluate the effectiveness of quantization on SLMs and applies it with three different quantization techniques on two different SLMs.
