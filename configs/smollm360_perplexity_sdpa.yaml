@@ -1,4 +1,4 @@
-# Optional sensitivity check; keep the original failed result unchanged.
+# Separate adjusted evaluation; keep the original failed result unchanged.
 # Focused rerun: existing SmolLM2-360M inputs, no download or calibration.
 # Our numerical workaround: SDPA replaces eager attention. The paper does not
 # specify this backend. FP16 weights, W8A8 recipe and 2048-token windows stay fixed.

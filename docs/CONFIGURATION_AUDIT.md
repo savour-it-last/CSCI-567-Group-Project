@@ -64,3 +64,46 @@ not the paper's SLMQ_perf composite. Raw results remain unchanged.
 
 For the source paper's reported degradation versus our numerical overflow, see
 [the failure note](FULL_EXPERIMENTS.md#paper-reported-degradation-versus-our-numerical-failure).
+
+## Qwen failure diagnostic limits
+
+The saved Qwen1.5B SmoothQuant evaluation logs report a Pydantic validation
+failure for `LikelihoodOutput.log_probability_sum` with `input_value=nan`.
+The attention stability adjustment addresses overflowing eager FP16 Q/K products;
+SmoothQuant calibration can also propagate nonfinite scales into weights.
+OmniQuant had a separate nonfinite optimization-loss failure. Its working retry
+changed both preparation precision to FP32 and LET/LWC learning rates. We have
+not established which change resolved that failure or the first nonfinite
+operation in the original OmniQuant optimization. Do not attribute the recovery
+to one change alone. A small diagnostic run demonstrates execution on its tested
+inputs, not full-dataset accuracy. The prepared Qwen base-config queue has not
+been launched; it remains paused.
+
+## Adjusted SmolLM2-360M perplexity evaluation
+
+Use `configs/smollm360_perplexity_sdpa_baseline.yaml` and
+`configs/smollm360_perplexity_sdpa.yaml` for a separately labelled matched pair.
+The model-execution change from the failed run is
+`model_loading.attention_implementation: eager -> sdpa`, applied to the baseline
+as well as SmoothQuant W8A8. FP16 loading, existing checkpoint, quantization
+recipe/calibration, WikiText2 input, 2,048-token windows, dropped remainder and
+FP32 log-probability calculation remain fixed. There is no requantization.
+
+Output roots are `/data/smollm360_perplexity_sdpa_baseline` and
+`/data/smollm360_perplexity_sdpa_retry` inside Docker, corresponding to the same
+folders under `/workspace/five_model_quantization` on the host. Both use protocol
+`subset_saved_models_sdpa_retry_v1`; the original failed output remains intact.
+These configs select only the perplexity experiment and saved-data calculator;
+the existing accuracy results retain their original eager execution policy.
+Do not silently mix protocols in a composite. This adjustment is our disclosed
+numerical execution policy, not a remedy documented in the source paper.
+
+The adjusted full-corpus execution completed with finite scores for all 148
+windows (302,956 scored tokens) in each condition: baseline perplexity
+11.472406973863109 and SmoothQuant W8A8 perplexity 11.676971775886095. This includes
+the previously failing `tokens:49152:51200` window. Independent NLL/token
+recalculation matches each summary, and the checkpoint SHA-256 is unchanged.
+The execution log and machine-readable verification are under
+`/workspace/anair14/smollm360_sdpa_evaluation_20261214/`. The original evaluation
+cohort and its recorded failure remain unchanged; these are the separate adjusted
+perplexity results, not a rerun of the accuracy suite.
