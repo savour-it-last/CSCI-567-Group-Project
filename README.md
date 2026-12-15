@@ -68,35 +68,72 @@ Other pins: [requirements](requirements.txt), [development tools](requirement-de
 [model/quantizer dependencies](environment/requirements-quantization.txt).
 Use the same built image for compared runs. [Environment details](docs/SETUP.md).
 
-## Not yet ready
+## Scope and limits
 
-These floating accuracy backends do not provide packed-integer deployment or
-establish integer speed/storage savings. The saved five-model GPU evaluation
-contains one unresolved original FP16 perplexity failure; numerical adjustments
-and configuration differences are documented in the
-[configuration audit](docs/CONFIGURATION_AUDIT.md). The separate SDPA sensitivity
-check does not replace that failed result. This validation does not establish
-full-dataset accuracy or repeatability across quantizer optimization seeds.
+Accuracy uses fixed subsets; full-split accuracy and repeated quantizer-seed
+robustness are not established. The floating accuracy backends do not establish
+packed-integer speed or storage gains. The original eager/FP16 perplexity failure
+is preserved alongside the separately completed adjusted 360M cohort.
 
-## Numerical stability callouts
+## Experiment callouts
 
-- **Qwen2.5-1.5B:** historical failures included OmniQuant optimization loss,
-  invalid SmoothQuant checkpoints, and FP16 inference NaNs. Recovery used FP32
-  OmniQuant preparation with lower learning rates, regenerated SmoothQuant
-  checkpoints with SDPA calibration, and stable evaluation attention. The later
-  saved cohort has all 42 accuracy/perplexity jobs completed; the teammate's
-  failure report predates that confirmation.
-- **SmolLM2-360M SmoothQuant W8A8:** the completed adjusted evaluation uses SDPA for both
-  the quantized model and its FP16 baseline. Weights, quantization/calibration,
-  prompts and data stay fixed: five shared 1,000-question accuracy subsets and
-  full WikiText2 perplexity. Original eager results and the failure are retained
-  separately.
+- **Shared subsets:** seed **42**, 1,000 questions each from ARC-Easy, ARC-Challenge,
+  PIQA, MMLU and HellaSwag. Python `random.Random(seed).sample` selects source row
+  positions; MMLU uses proportional subject stratification. Reuse the saved
+  subsets for every model/variant. `selection.json` records source revisions,
+  Python version, row positions and hashes; `source_entry_id` traces full-run
+  results. WikiText2 perplexity uses its full evaluation corpus.
+- **Separate seed roles:** calibration shuffles 128 eligible WikiText2 training
+  texts with seed **42** and uses a 512-token maximum calibration length.
+  OmniQuant optimization uses seed **2** (five epochs); SpinQuant uses seed **0**
+  (100 optimization steps). These are not independent repeat runs.
+- **Qwen2.5-1.5B:** OmniQuant recovery used **FP32 preparation**, LET LR **0.0005**
+  and LWC LR **0.001**, versus **0.005/0.01** elsewhere. We did not isolate which
+  change fixed its nonfinite loss. Invalid older SmoothQuant checkpoints were
+  regenerated using SDPA calibration. Evaluation loads FP16 weights: baseline,
+  SmoothQuant and SpinQuant use SDPA; OmniQuant retains its native quantizers
+  with FP32 Q/K products. All 42 later evaluation jobs completed; the teammate's
+  failure report describes earlier attempts.
+- **SmolLM2-360M SmoothQuant W8A8:** accuracy and perplexity completed with SDPA
+  for both the quantized model and its FP16 baseline. Weights, quantization,
+  calibration, prompts and data stayed fixed. This is a separate adjusted cohort;
+  other variants keep their recorded settings. Perplexity is **11.4724 → 11.6770**
+  over all 148 windows. Sum-scoring accuracy is **49.90% → 49.78%**, a **0.12 pp**
+  drop and **99.76% pooled retention**.
+- **Metric labels matter:** accuracy, percentage-point drop, pooled retention,
+  mean task retention and SLMQ_perf are different quantities. The adjusted 360M
+  mean task retention is **100.22%**, not 100.22% accuracy; averaging the five
+  ratios differs from pooling their correct-answer counts. Both scoring rules
+  and both accuracy-retention aggregates are documented.
 
-These are disclosed implementation adjustments, not remedies specified by the
-paper. Keep the chosen evaluation policy consistent across compared experiments;
-future inference measurements must use it too. Historical quantization costs
-retain their actual preparation settings. See the
-[configuration audit](docs/CONFIGURATION_AUDIT.md) for exact differences and paths.
+These numerical/optimization adjustments are our disclosed choices, not remedies
+specified by the paper. Keep a checkpoint's evaluation policy consistent across
+compared experiments; future inference measurements must use it too. Historical
+quantization costs retain their actual preparation settings and hardware.
+Exact settings and output roots: [configuration audit](docs/CONFIGURATION_AUDIT.md).
+
+## Observed before/after accuracy
+
+Original cohort, **sum scoring**, five equally sized 1,000-question subsets.
+Each quantized cell is **accuracy (drop from that model's baseline, in pp)**.
+The separately adjusted 360M W8A8 pair above is not substituted into this table.
+
+| Model | Base | SmoothQuant W4A8 | OmniQuant W4A8 | SpinQuant W4A8 |
+| --- | ---: | ---: | ---: | ---: |
+| SmolLM2-135M | 44.88% | 39.88% (5.00 pp) | 42.72% (2.16 pp) | 37.14% (7.74 pp) |
+| SmolLM2-360M | 49.92% | 44.90% (5.02 pp) | 47.12% (2.80 pp) | 38.32% (11.60 pp) |
+| Qwen2.5-0.5B | 47.56% | 41.28% (6.28 pp) | 44.74% (2.82 pp) | 42.94% (4.62 pp) |
+| SmolLM2-1.7B | 58.12% | 45.48% (12.64 pp) | 53.84% (4.28 pp) | 40.14% (17.98 pp) |
+| Qwen2.5-1.5B | 55.80% | 49.78% (6.02 pp) | 52.44% (3.36 pp) | 52.36% (3.44 pp) |
+
+The smaller SmolLM baseline is weaker than Qwen-0.5B and loses less under W4A8
+SmoothQuant/OmniQuant, but not SpinQuant. At the larger pair, SmolLM-1.7B starts
+stronger than Qwen-1.5B yet loses more under SmoothQuant/SpinQuant. That direction
+also holds with per-character scoring. OmniQuant remains task-dependent: the
+larger SmolLM still has higher absolute final accuracy. Most W8A8 cases retain
+near-baseline accuracy; SmolLM-1.7B SmoothQuant is an exception.
+These are checkpoint/configuration observations, not an isolated architectural
+effect. [All before/after values, both bit widths and scoring rules](docs/RESULTS.md).
 
 # Paper: SLMQuant: Benchmarking Small Language Model Quantization for Practical Deployment
 The topic in our course this paper relates to is language modeling. This claim this paper makes is that quantization methods (for improved model efficiency) used for Large Language Models (LLMs) are not effective on Small Language Models (SLMs) due to differences in architecture. The paper introduces SLMQuant as a benchmark to evaluate the effectiveness of quantization on SLMs and applies it with three different quantization techniques on two different SLMs.
